@@ -6,7 +6,8 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ESC[c]);
 const FOLD = { 'ø': 'o', 'ł': 'l', 'ß': 'ss', 'æ': 'ae', 'œ': 'oe', 'đ': 'd', 'ð': 'd', 'þ': 'th', 'ı': 'i' };
-const norm = s => String(s ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+// gli apostrofi si tolgono senza lasciare spazi: «Don't», «Dont» e «Don_t» (nomi dei file) sono la stessa parola
+const norm = s => String(s ?? '').replace(/[’'‘ʼ`´]/g, '').replace(/([a-z])_(t|s|m|d|ll|re|ve)(?![a-z0-9])/gi, '$1$2').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
   .replace(/[øłßæœđðþı]/g, c => FOLD[c])
   // sigle puntate tutte attaccate: «T.O.K.» = «tok», come lo scrivono Apple Music e i nomi dei file
   .replace(/\b(?:[a-z0-9]\.){2,}[a-z0-9]?\.?/g, m => m.replace(/\./g, '')).replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
@@ -54,8 +55,22 @@ const AUDIO_RE = /\.(mp3|m4a|aac|alac|mp4|flac|wav|aif|aiff|ogg|opus)$/i;
 /* ---------- memoria locale ---------- */
 const store = {
   get(k, d) { try { const v = localStorage.getItem('rm.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
-  set(k, v) { try { localStorage.setItem('rm.' + k, JSON.stringify(v)); } catch (e) { /* spazio pieno o non disponibile */ } }
+  set(k, v) {
+    const put = () => localStorage.setItem('rm.' + k, JSON.stringify(v));
+    try { put(); return; } catch (e) { /* spazio pieno o non disponibile */ }
+    if (k === 'prev' || k === 'prevOrder') return;
+    // le anteprime ricordate si possono ricercare: si tolgono per far posto ai dati dell'utente
+    try { localStorage.removeItem('rm.prev'); localStorage.removeItem('rm.prevOrder'); put(); return; } catch (e) { /* memoria bloccata */ }
+    if (store.warned || !['fav', 'sets', 'rk', 'pick', 'tfix', 'styleFix'].includes(k)) return;
+    store.warned = true;
+    setTimeout(() => toast(L('Questo browser non conserva i dati: set e preferiti si perdono quando chiudi la pagina. Salvane una copia dalla pagina <a href="#libreria">Libreria</a>.', 'This browser is not keeping your data: sets and favourites are lost when you close the page. Save a copy from the <a href="#libreria">Library</a> page.'), 9000), 1800);
+  }
 };
+// valori ricordati: si tengono solo le voci note e del tipo giusto
+const sane = (def, v) => { const o = { ...def }; if (v && typeof v === 'object') for (const k in def) if (typeof v[k] === typeof def[k] && Array.isArray(v[k]) === Array.isArray(def[k]) && v[k] !== null) o[k] = v[k]; return o; };
+const cleanSets = l => (Array.isArray(l) ? l : []).filter(x => x && typeof x.id === 'string' && Array.isArray(x.items))
+  .map(x => ({ id: x.id, name: String(x.name || 'Set').slice(0, 120), items: [...new Set(x.items.map(Number).filter(Number.isFinite))] }))
+  .filter((x, i, a) => a.findIndex(y => y.id === x.id) === i);
 // lingua: indirizzo con ?lang=en, poi la scelta fatta in precedenza, poi quella del browser
 LANG = (() => {
   const u = (/[?&]lang=(it|en)\b/.exec(location.search) || [])[1], k = store.get('lang', '');
@@ -107,7 +122,8 @@ const U = {
 };
 // la scelta delle anteprime ora richiede la stessa incisione: quelle ricordate con le regole precedenti si ricercano
 if (store.get('prevV', 0) !== 3) { U.prev = {}; store.set('prev', U.prev); store.set('prevOrder', []); store.set('prevV', 3); }
-if (!U.sets || !Array.isArray(U.sets.list) || !U.sets.list.length) U.sets = { cur: 's1', list: [{ id: 's1', name: L('Il mio set', 'My set'), items: [] }] };
+U.sets = { cur: (U.sets || {}).cur, list: cleanSets((U.sets || {}).list) };
+if (!U.sets.list.length) U.sets = { cur: 's1', list: [{ id: 's1', name: L('Il mio set', 'My set'), items: [] }] };
 const saveUser = () => { store.set('fav', [...U.fav]); store.set('rk', U.rk); store.set('styleFix', U.styleFix); store.set('sets', U.sets); store.set('pick', U.pick); store.set('tfix', U.tfix); };
 
 const LIB = { byTune: new Map(), unmatched: [], rbUnmatched: [], scanned: '', total: 0, rbTotal: 0, files: new Map(), dir: null, ownByRiddim: new Map() };
@@ -142,7 +158,7 @@ async function load() {
   const total = Object.values(meta.sizes || {}).reduce((a, b) => a + b, 0) || 1;
   let got = 0;
   const bar = $('#loadbar'), msg = $('#loadmsg');
-  const tick = n => { got += n; bar.style.width = Math.min(100, got / total * 100).toFixed(1) + '%'; msg.textContent = L(`Carico l'archivio… ${dec((got / 1e6).toFixed(1))} di ${dec((total / 1e6).toFixed(1))} MB`, `Loading the archive… ${(got / 1e6).toFixed(1)} of ${(total / 1e6).toFixed(1)} MB`); };
+  const tick = n => { if (load.failed) return; got += n; bar.style.width = Math.min(100, got / total * 100).toFixed(1) + '%'; msg.textContent = L(`Carico l'archivio… ${dec((got / 1e6).toFixed(1))} di ${dec((total / 1e6).toFixed(1))} MB`, `Loading the archive… ${(got / 1e6).toFixed(1)} of ${(total / 1e6).toFixed(1)} MB`); };
   const [rr, tt, pp, ll, aa, vv] = await Promise.all([...['riddims.json', 'tunes.json', 'people.json', 'labels.json', 'albums.json'].map(f => fetchJSON(f, tick)),
     fetchJSON('links.json', tick).catch(() => [])]); // senza l'elenco delle verifiche l'archivio funziona lo stesso
   msg.textContent = L('Preparo l\'archivio…', 'Getting the archive ready…');
@@ -310,7 +326,7 @@ function camCompatible(a, b) {
   return na === nb;
 }
 const dec = v => LANG === 'en' ? String(v) : String(v).replace('.', ',');
-const parseBpm = v => { const n = parseFloat(String(v || '').replace(',', '.')); return n > 40 && n < 250 ? n : 0; };
+const parseBpm = v => { const n = parseFloat(String(v || '').replace(',', '.')); return n >= 40 && n <= 250 ? n : 0; };
 function riddimMix(rid) {
   const user = U.rk[rid] || {};
   const own = (D.tByRiddim.get(rid) || []).map(t => LIB.byTune.get(t.id)).filter(Boolean);
@@ -396,8 +412,9 @@ function onlineNote(m) {
 }
 
 /* ---------- vista: linea del tempo ---------- */
-const F = Object.assign({ q: '', where: 'all', from: '', to: '', scene: '', min: 1, sort: 'tunes', styles: [], fam: false, unnamed: false, own: false, fav: false, bmin: '', bmax: '', key: '', kmode: 'compat', kall: false },
+const F = sane({ q: '', where: 'all', from: '', to: '', scene: '', min: 1, sort: 'tunes', styles: [], fam: false, unnamed: false, own: false, fav: false, bmin: '', bmax: '', key: '', kmode: 'compat', kall: false },
   store.get('filters', {}));
+F.styles = F.styles.filter(x => typeof x === 'string');
 function readFilters() {
   F.q = $('#f-q').value; F.where = $('#f-where').value;
   F.from = $('#f-from').value; F.to = $('#f-to').value;
@@ -416,7 +433,9 @@ function writeFilters() {
 
 // filtro per BPM e tonalità: uno stesso riddim deve soddisfarli entrambi; chi non ha il dato resta fuori
 function mixFilter() {
-  let lo = parseBpm(F.bmin), hi = parseBpm(F.bmax);
+  // sotto i 40 il numero non è ancora finito di scrivere («7» di «74»)
+  const lim = v => { const n = parseFloat(String(v || '').replace(',', '.')); return n >= 40 ? n : 0; };
+  let lo = lim(F.bmin), hi = lim(F.bmax);
   if (lo && hi && lo > hi) [lo, hi] = [hi, lo];
   if (!lo && !hi && !F.key) return null;
   return id => {
@@ -444,6 +463,11 @@ function matches(ignoreYears) {
       if (own.includes(q) || hasAll(ws, own) || (ws.some(w => own.includes(w)) && hasAll(ws, own + ' ' + (D.rById.get(t.riddim) || {}).n)))
         hits.set(t.riddim, (hits.get(t.riddim) || 0) + 1);
     }
+  }
+  // titoli in altri alfabeti: si confrontano come sono scritti
+  if (q && F.where === 'all' && !ws.length) {
+    hits = new Map();
+    for (const t of D.T) if (t.title.toLowerCase().includes(raw)) hits.set(t.riddim, (hits.get(t.riddim) || 0) + 1);
   }
   const out = [];
   for (const r of D.R) {
@@ -500,7 +524,10 @@ function renderTimeline() {
     const tip = `${y}: ${plur(tot, 'riddim', 'riddim')}` + (tot ? ': ' + order.filter(s => o[s]).map(s => `${styleName(s)} ${o[s]}`).join(', ') : '');
     cols.push(`<button type="button" class="${sel}" data-y="${y}" tabindex="-1" aria-pressed="${!!sel}" title="${esc(tip)}" aria-label="${esc(tip)}">${segs}</button>`);
   }
+  const had = document.activeElement && document.activeElement.closest('#tl') ? document.activeElement.dataset.y : '';
   $('#tl').innerHTML = cols.join('');
+  const tab = $(`#tl [data-y="${had || from || maxY}"]`) || $('#tl').lastElementChild; // un solo anno nel giro del tasto Tab, gli altri con le frecce
+  if (tab) { tab.tabIndex = 0; if (had) tab.focus({ preventScroll: true }); }
   const span = maxY - minY + 1;
   const ax = [];
   for (let y = Math.ceil(minY / 10) * 10; y <= maxY; y += 10) ax.push(`<span style="left:${((y - minY + 0.5) / span * 100).toFixed(2)}%">${y}</span>`);
@@ -545,7 +572,7 @@ function renderList(keepPage) {
   const list = S.list;
   const tot = list.reduce((a, r) => a + (F.fam ? r.familyTunes : r.tunes), 0);
   const oneYear = F.from && F.from === F.to;
-  $('#r-count').innerHTML = (F.q ? `${plur(list.length, 'riddim trovato', 'riddim trovati')} ${L('per', 'for')} ${quot(esc(F.q))} · ${plur(tot, 'brano', 'brani')} ${L('in tutto su questi riddim', 'in all on these riddims')}` : `${plur(list.length, 'riddim', 'riddim')} · ${plur(tot, 'brano', 'brani')}`)
+  $('#r-count').innerHTML = (F.q.trim() ? `${plur(list.length, 'riddim trovato', 'riddim trovati')} ${L('per', 'for')} ${quot(esc(F.q.trim()))} · ${plur(tot, 'brano', 'brani')} ${L('in tutto su questi riddim', 'in all on these riddims')}` : `${plur(list.length, 'riddim', 'riddim')} · ${plur(tot, 'brano', 'brani')}`)
     + (oneYear ? ` <button type="button" class="yearchip" data-clearyear aria-label="${L('Togli il filtro anno', 'Remove the year filter')} ${esc(F.from)}">${L('Anno', 'Year')} ${esc(F.from)} ×</button>` : '');
   if (mixFilter()) $('#r-count').innerHTML += `<br><span class="m">${L('Solo i riddim con ', 'Only riddims with known ')}${[F.bmin || F.bmax ? 'BPM' : '', F.key ? L('tonalità', 'key') + (F.kall ? '' : L(' affidabile', ' (reliable keys only)')) : ''].filter(Boolean).join(L(' e ', ' and '))}${L(F.key && (F.bmin || F.bmax) ? ' noti' : F.key ? ' nota' : ' noto', '')}</span>`;
   const qn = norm(F.q);
@@ -720,11 +747,12 @@ function openRiddim(id, still) {
   const ts = D.tByRiddim.get(id) || [];
   box.innerHTML = `
     <button type="button" class="back" data-back>‹ ${L("Torna all'elenco", 'Back to the list')}</button>
-    <div class="dh">${bigDisc(r)}<div class="dt"><h1 tabindex="-1">${esc(r.name)}</h1>
+    <div class="dh">${bigDisc(r)}<div class="dt"><h2 class="title" tabindex="-1">${esc(r.name)}</h2>
       ${r.alt && r.alt.length ? `<p class="alt">${L('Conosciuto anche come', 'Also known as')} ${esc(r.alt.join(', '))}</p>` : ''}
       ${sameText(r)}
       ${r.versionOf ? `<p class="alt">${L('Versione di', 'Version of')} <a href="#riddim-${r.versionOf}">${esc((D.rById.get(r.versionOf) || {}).name || '')}</a></p>` : ''}
-      <div class="dbtn"><button type="button" class="ghost" id="d-fav" aria-pressed="${U.fav.has(id)}">${favLabel(U.fav.has(id))}</button>
+      <div class="dbtn"><button type="button" id="d-play">${icon('play')} ${L('Ascolta', 'Play')}</button>
+      <button type="button" class="ghost" id="d-fav" aria-pressed="${U.fav.has(id)}">${favLabel(U.fav.has(id))}</button>
       <button type="button" class="ghost" id="d-share">${icon('share')} ${L('Condividi', 'Share')}</button></div></div></div>
     <dl class="facts">
       <div><dt>${L('Anno', 'Year')}</dt><dd class="big">${r.year ? (r.yearEst ? 'c. ' : '') + r.year : noYear()}</dd></div>
@@ -893,7 +921,7 @@ function openPerson(id, still) {
   const prodR = (D.rByProd.get(id) || []).map(x => D.rById.get(x)).sort((a, b) => (a.year || 9999) - (b.year || 9999));
   const prodT = D.tByProd.get(id) || [];
   box.innerHTML = `<button type="button" class="back" data-back>‹ ${L("Torna all'elenco", 'Back to the list')}</button>
-    <h1 tabindex="-1">${esc(p.name)}</h1>
+    <h2 class="title" tabindex="-1">${esc(p.name)}</h2>
     <p class="sub">${[countryName(p.country), ts.length > 4 ? leanText(p.lean) + L(' (stima)', ' (estimate)') : ''].filter(Boolean).map(esc).join(' · ')}</p>
     <dl class="facts f4">
       <div><dt>${L('Brani incisi', 'Tunes recorded')}</dt><dd class="big">${fmt(ts.length)}</dd></div>
@@ -1002,7 +1030,7 @@ function setText() {
   }).filter(Boolean).join('\n');
 }
 function m3u(tids, title) {
-  const root = (store.get('root', '') || '').trim().replace(/^["']|["']$/g, '').replace(/^file:\/\/(localhost)?/, '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const root = String(store.get('root', '') || '').trim().replace(/^["']|["']$/g, '').replace(/^file:\/\/(localhost)?/, '').replace(/\\/g, '/').replace(/\/+$/, '');
   const lines = ['#EXTM3U', '#PLAYLIST:' + title];
   let n = 0;
   for (const id of tids) {
@@ -1020,7 +1048,7 @@ async function exportM3U(tids, title) {
   const skipped = tids.length - n;
   const notes = [skipped ? L(`nella playlist ${plur(n, 'brano', 'brani')} su ${tids.length}: ${skipped === 1 ? 'manca il file di 1 brano' : `mancano i file di ${skipped} brani`}`, `${n} of ${tids.length} tunes are in the playlist: ${skipped === 1 ? 'the file of 1 tune is missing' : `the files of ${skipped} tunes are missing`}`) : '',
     !store.get('root', '') && ![...LIB.byTune.values()].some(e => e.a) ? L('indica in Libreria il percorso della cartella sul disco, così il software DJ trova i file', 'enter the folder path on the Library page so your DJ software can find the files') : ''].filter(Boolean);
-  if (notes.length) { const t = notes.join('. '); toast(t[0].toUpperCase() + t.slice(1) + '.', 7000); }
+  if (notes.length) { toast(notes.map(x => x[0].toUpperCase() + x.slice(1) + '.').join(' '), 7000); }
   const ok = await saveFile((title.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim() || 'set') + '.m3u8', text, 'application/octet-stream');
   if (!ok) copyText(text, L('Non posso salvare il file da qui: la playlist è negli appunti, incollala in un file .m3u8.', 'I cannot save the file from here: the playlist is in the clipboard, paste it into an .m3u8 file.'));
 }
@@ -1284,7 +1312,8 @@ const P = { q: [], pos: -1, url: '', tok: 0 };
 const audio = $('#audio');
 async function previewUrl(t) {
   if (U.prev[t.id] !== undefined) return U.prev[t.id];
-  if (S.netBlocked && Date.now() - S.netBlocked < 60000) return '';
+  if (Date.now() - Math.max(S.netBlocked || 0, S.busy || 0) < 60000) return '';
+  S.netBlocked = S.busy = 0;
   const artist = names(t.artists);
   const title = t.title.replace(/\(.*?\)|\[.*?\]/g, ' ');
   // Senza «media=music»: con quel parametro Apple rimanda gli iPhone all'app Musica e il browser non riceve i risultati.
@@ -1295,7 +1324,7 @@ async function previewUrl(t) {
     const tm = ctl && setTimeout(() => ctl.abort(), 8000);
     const res = await fetch(url, ctl ? { signal: ctl.signal } : {});
     clearTimeout(tm);
-    if (!res.ok) return ''; // servizio occupato: si riprova la prossima volta, niente in memoria
+    if (!res.ok) { S.busy = Date.now(); return ''; } // servizio occupato: pausa di un minuto, niente in memoria
     j = await res.json();
     S.netBlocked = 0;
   } catch (e) {
@@ -1493,14 +1522,19 @@ async function playAt(pos, dir = 1) {
     if (src) { P.from = src[1] || ''; src = src[0]; }
   }
   if (!src) {
-    const offline = !!S.netBlocked;
-    const why = offline ? L('Le anteprime non si caricano: controlla la connessione. Dentro claude.ai sono bloccate: funzionano sul sito nicdalic.github.io/riddimario-web.', 'Previews are not loading: check your connection. They are blocked inside claude.ai: they work on nicdalic.github.io/riddimario-web.') : L('Nessuna anteprima trovata per questo brano.', 'No preview found for this tune.');
+    const offline = !!S.netBlocked, busy = !!S.busy;
+    P.miss = (P.miss || 0) + 1;
+    const tired = P.miss >= 4; // quattro brani di fila senza anteprima: ci si ferma, non si interroga Apple all'infinito
+    const why = busy ? L('Apple Music non accetta altre richieste per ora: riprova tra un minuto.', 'Apple Music is not accepting more requests right now: try again in a minute.')
+      : tired ? L('Quattro brani di fila senza anteprima: mi fermo qui. Premi avanti per continuare.', 'Four tunes in a row without a preview: stopping here. Press next to carry on.') : offline ? L('Le anteprime non si caricano: controlla la connessione. Dentro claude.ai sono bloccate: funzionano sul sito nicdalic.github.io/riddimario-web.', 'Previews are not loading: check your connection. They are blocked inside claude.ai: they work on nicdalic.github.io/riddimario-web.') : L('Nessuna anteprima trovata per questo brano.', 'No preview found for this tune.');
     toast(`${esc(why)} <a href="${yt(names(t.artists) + ' ' + t.title)}" target="_blank" rel="noopener">${L('Cercalo su YouTube', 'Search on YouTube')}</a>`, 6000);
     audio.removeAttribute('src'); audio.load();
     showPlayer(t, 'none');
-    if (P.q.length > 1 && pos + dir >= 0 && pos + dir < P.q.length && !offline) setTimeout(() => { if (my === P.tok) playAt(pos + dir, dir); }, 1200);
+    if (P.q.length > 1 && pos + dir >= 0 && pos + dir < P.q.length && !offline && !busy && !tired) setTimeout(() => { if (my === P.tok) playAt(pos + dir, dir); }, 1800);
+    if (tired) P.miss = 0;
     return;
   }
+  P.miss = 0;
   const apple = label === 'apple';
   if (apple) audio.crossOrigin = 'anonymous'; else audio.removeAttribute('crossorigin');
   audio.src = src;
@@ -1542,7 +1576,7 @@ function playState() {
 }
 
 /* ---------- classifiche ---------- */
-const C = Object.assign({ n: 50, style: '', per: '', from: '', to: '', scene: '', crit: 'tunes', pick: 'orig', who: null, fam: true }, store.get('chart', {}));
+const C = sane({ n: 50, style: '', per: '', from: '', to: '', scene: '', crit: 'tunes', pick: 'orig', fam: true }, store.get('chart', {}));
 const PERIOD = { '': [0, 0], 1950: [0, 1959], 1960: [1960, 1969], 1970: [1970, 1979], 1980: [1980, 1989], 1990: [1990, 1999], 2000: [2000, 2009], 2010: [2010, 2019], 2020: [2020, 0] };
 const CRIT = {
   tunes: { head: ['Brani', 'Tunes'], unit: ['brano', 'brani'], note: ['Più incisi: quanti brani sono stati incisi sul riddim. È la misura più diretta di quanto cantanti e deejay lo hanno usato.', 'Most recorded: how many tunes were cut on the riddim. It is the most direct measure of how much singers and deejays have used it.'] },
@@ -1550,6 +1584,10 @@ const CRIT = {
   pop: { head: ['Ascolti', 'Plays'], unit: ['ascolto', 'ascolti'], note: ['Più ascoltati: la somma degli ascolti registrati da ListenBrainz per i brani del riddim. Misura cosa si ascolta oggi in streaming e nelle collezioni digitali: i vinili mai ristampati restano indietro.', 'Most listened to: total plays recorded by ListenBrainz for the tunes on the riddim. It shows what people stream and play from digital collections today: vinyl that was never reissued falls behind.'] },
   versions: { head: ['Versioni', 'Versions'], unit: ['versione', 'versioni'], note: ['Più rifatti: quante versioni ha avuto il riddim madre, cioè quante volte è stato risuonato in studio. Sono i cosiddetti foundation riddim, quelli di fondazione.', 'Most re-played: how many versions the original riddim has had, that is, how many times it was played again in the studio. These are the so-called foundation riddims.'] }
 };
+C.who = Number.isInteger((store.get('chart', {}) || {}).who) ? store.get('chart', {}).who : null;
+if (!CRIT[C.crit]) C.crit = 'tunes';
+if (!(C.per in PERIOD) && C.per !== 'custom') C.per = '';
+if (![30, 50, 100].includes(C.n)) C.n = 50;
 function yearsOf(r) {
   if (r._yrs == null) { const s = new Set(); for (const t of D.tByRiddim.get(r.id) || []) if (t.year) s.add(t.year); r._yrs = s.size; }
   return r._yrs;
@@ -1882,6 +1920,7 @@ function aboutEn(m, o, st, byYear) {
 /* ---------- navigazione ---------- */
 function setHeaderVar() { document.documentElement.style.setProperty('--hdr', document.querySelector('header').offsetHeight + 'px'); }
 addEventListener('resize', setHeaderVar);
+addEventListener('online', () => { S.netBlocked = 0; });
 const VIEW_TITLE = { riddim: ['Riddim', 'Riddims'], artisti: ['Artisti', 'Artists'], classifiche: ['Classifiche', 'Charts'], set: ['Il mio set', 'My set'], libreria: ['Libreria', 'Library'], fonti: ['Fonti', 'About'] };
 const HOME_TITLE = () => 'Riddimario · ' + L('Archivio dei riddim reggae, dub e dancehall', 'The archive of reggae, dub and dancehall riddims');
 const viewTitle = v => v === 'riddim' ? HOME_TITLE() : `${L(...(VIEW_TITLE[v] || ['', '']))} · Riddimario`;
@@ -1902,7 +1941,7 @@ function show(v) {
 // aperta una scheda: titolo della pagina, fuoco sul nome (per chi usa la tastiera o un lettore di schermo)
 // e, sul telefono dove la scheda prende il posto dell'elenco, si parte dall'alto
 function focusDetail(sel, suffix) {
-  const h1 = $(sel + ' h1');
+  const h1 = $(sel + ' .title');
   if (!h1) return;
   document.title = `${h1.textContent}${suffix} · Riddimario`;
   if (matchMedia('(max-width:900px)').matches) {
@@ -1911,14 +1950,16 @@ function focusDetail(sel, suffix) {
   }
   try { h1.focus({ preventScroll: true }); } catch (e) { /* vecchi browser */ }
 }
+// indirizzo di una scheda che non c'è: lo si dice e si torna all'elenco
+function lost(hash, msg) { history.replaceState(null, '', hash || location.pathname + location.search); S.prevHash = hash.slice(1); toast(msg, 6000); }
 function route() {
   let h = location.hash.slice(1);
   try { h = decodeURIComponent(h); } catch (e) { /* indirizzo malformato: lo uso così com'è */ }
   let m;
   const prev = S.prevHash; S.prevHash = h;
   S.backable = false;
-  if ((m = h.match(/^riddim-(\d+)$/))) { S.backable = prev === '' && S.view === 'riddim'; show('riddim'); openRiddim(+m[1]); focusDetail('#r-detail', ' riddim'); }
-  else if ((m = h.match(/^artista-(\d+)$/))) { S.backable = prev === 'artisti'; show('artisti'); openPerson(+m[1]); focusDetail('#a-detail', ''); }
+  if ((m = h.match(/^riddim-(\d+)$/))) { S.backable = prev === '' && S.view === 'riddim'; show('riddim'); openRiddim(+m[1]); focusDetail('#r-detail', ' riddim'); if (!D.rById.has(+m[1])) lost('', L('Questo riddim non esiste: ecco l\'archivio completo.', 'This riddim does not exist: here is the full archive.')); }
+  else if ((m = h.match(/^artista-(\d+)$/))) { S.backable = prev === 'artisti'; show('artisti'); openPerson(+m[1]); focusDetail('#a-detail', ''); if (!D.P.has(+m[1])) lost('#artisti', L('Questa scheda non esiste: cerca un nome nell\'elenco.', 'This page does not exist: search for a name in the list.')); }
   else if ((m = h.match(/^classifiche(?:-artista-(\d+))?$/))) {
     if (m[1] && D.P.has(+m[1])) {
       Object.assign(C, { who: +m[1], style: '', per: '', from: '', to: '', scene: '' });
@@ -1981,7 +2022,9 @@ function setLang(k) {
   if (k === LANG || !['it', 'en'].includes(k)) return;
   LANG = k; store.set('lang', k);
   if (/[?&]lang=/.test(location.search)) history.replaceState(null, '', location.pathname + location.hash);
-  applyLang(); hideToast(); closeSug();
+  applyLang();
+  if (!S.ready) return;
+  hideToast(); closeSug();
   const y = scrollY, keep = {};
   for (const id of ['d-tq', 'd-tkind', 'd-tsort']) keep[id] = ($('#' + id) || {}).value;
   const famOn = ($('#d-tfam') || {}).checked;
@@ -2032,7 +2075,6 @@ function bind() {
   });
   $('#f-sug').addEventListener('pointerdown', e => e.preventDefault()); // il campo non perde il fuoco prima del clic
   $('#f-sug').addEventListener('click', e => { const li = e.target.closest('li'); if (li) { clearTimeout(deb); goSug(li); } });
-  $$('[data-lang]').forEach(b => b.addEventListener('click', () => setLang(b.dataset.lang)));
   $('#f-styles').addEventListener('click', e => {
     const b = e.target.closest('.chip');
     if (!b) return;
@@ -2044,6 +2086,13 @@ function bind() {
   $('#f-reset').addEventListener('click', () => {
     Object.assign(F, { q: '', where: 'all', from: '', to: '', scene: '', min: 1, sort: 'tunes', styles: [], fam: false, unnamed: false, own: false, fav: false, bmin: '', bmax: '', key: '', kmode: 'compat', kall: false });
     toList(); writeFilters(); refresh();
+  });
+  $('#tl').addEventListener('keydown', e => {
+    const b = e.target.closest('button'), step = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: 10, PageDown: -10, Home: -999, End: 999 }[e.key];
+    if (!b || !step) return;
+    e.preventDefault();
+    const all = $$('#tl button'), to = all[Math.max(0, Math.min(all.length - 1, all.indexOf(b) + step))];
+    b.tabIndex = -1; to.tabIndex = 0; to.focus();
   });
   $('#tl').addEventListener('click', e => {
     const b = e.target.closest('button');
@@ -2112,6 +2161,8 @@ function bind() {
     if (S.view === 'artisti' && S.curP) openPerson(S.curP);
     if (S.view === 'set') renderSet();
     renderList(true);
+    const back = $(`#v-${S.view} [data-fix="${tid}"]`) || $(`#v-${S.view} .title`);
+    if (back) back.focus({ preventScroll: true });
   };
   $('#fix-q').addEventListener('input', e => fixList(fixSearch(e.target.value)));
   $('#fix-q').addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
@@ -2156,7 +2207,7 @@ function bind() {
       renderList(true);
     } else if (e.target.closest('#d-share')) {
       shareRiddim(r);
-    } else if (e.target.closest('#d-playall')) {
+    } else if (e.target.closest('#d-playall,#d-play')) {
       playList(detailTunes().ts.map(t => t.id));
     } else if (e.target.id === 'd-addall') {
       const s = curSet();
@@ -2239,13 +2290,9 @@ function bind() {
     try {
       const d = JSON.parse(await f.text());
       if (d.app !== 'Riddimario') throw new Error('formato');
-      const nSets = d.sets && Array.isArray(d.sets.list) ? d.sets.list.length : 0;
-      if (!(await ask(L(`Il ripristino sostituisce i tuoi set, i preferiti e i valori scritti da te con quelli del file (${plur(nSets, 'set', 'set')}). Continuo?`, `Restoring replaces your sets, favourites and the values you typed in with those in the file (${plur(nSets, 'set', 'set')}). Continue?`), '', false, L('Ripristina', 'Restore')))) { e.target.value = ''; return; }
+      const sets = cleanSets(d.sets && d.sets.list).map(x => ({ ...x, items: x.items.filter(id => D.tById.has(id)) })), nSets = sets.length;
+      if (!(await ask(!nSets ? L('Questo file non contiene set: i tuoi set restano, mentre preferiti e valori scritti da te vengono sostituiti. Continuo?', 'This file contains no sets: yours are kept, while favourites and the values you typed in are replaced. Continue?') : L(`Il ripristino sostituisce i tuoi set, i preferiti e i valori scritti da te con quelli del file (${plur(nSets, 'set', 'set')}). Continuo?`, `Restoring replaces your sets, favourites and the values you typed in with those in the file (${plur(nSets, 'set', 'set')}). Continue?`), '', false, L('Ripristina', 'Restore')))) { e.target.value = ''; return; }
       const obj = v => v && typeof v === 'object' && !Array.isArray(v) ? v : {};
-      const sets = (d.sets && Array.isArray(d.sets.list) ? d.sets.list : [])
-        .filter(x => x && typeof x.id === 'string' && Array.isArray(x.items))
-        .map(x => ({ id: x.id, name: String(x.name || 'Set').slice(0, 120), items: x.items.map(Number).filter(id => D.tById.has(id)) }))
-        .filter((x, i, a) => a.findIndex(y => y.id === x.id) === i);
       U.fav = new Set((Array.isArray(d.fav) ? d.fav : []).map(Number).filter(id => D.rById.has(id)));
       const styles = new Set(D.R.map(r => r.styleAuto));
       U.rk = Object.fromEntries(Object.entries(obj(d.rk)).filter(([k, v]) => D.rById.has(+k) && v && typeof v === 'object').map(([k, v]) => [k, { b: String(v.b || ''), k: String(v.k || '') }]));
@@ -2259,7 +2306,7 @@ function bind() {
         store.set('an', U.an); S.meas = new Set(Object.keys(U.an).map(k => D.tById.get(+k).riddim));
       }
       if (sets.length) U.sets = { cur: sets.some(x => x.id === d.sets.cur) ? d.sets.cur : sets[0].id, list: sets };
-      if (d.root) store.set('root', d.root);
+      if (typeof d.root === 'string' && d.root) store.set('root', d.root);
       saveUser();
       D.R.forEach(r => { r.style = U.styleFix[r.id] || r.styleAuto; });
       renderLegend(); writeFilters(); refresh(); renderLibrary(); if (S.view === 'set') renderSet(); if (S.view === 'classifiche') renderChart();
@@ -2274,6 +2321,7 @@ function bind() {
   // «precedente» dopo i primi secondi riparte dall'inizio del brano, come nei lettori musicali
   $('#p-prev').addEventListener('click', () => { if (audio.currentTime > 3 || P.pos <= 0) audio.currentTime = 0; else playAt(P.pos - 1, -1); });
   $('#p-q').addEventListener('click', () => { const q = $('#p-queue'); q.hidden = !q.hidden; $('#p-q').setAttribute('aria-expanded', String(!q.hidden)); if (!q.hidden) renderQueue(); });
+  $('#player').addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#p-queue').hidden) { e.preventDefault(); $('#p-queue').hidden = true; $('#p-q').setAttribute('aria-expanded', 'false'); $('#p-q').focus(); } });
   $('#p-x').addEventListener('click', () => { P.tok++; audio.pause(); audio.removeAttribute('src'); audio.load(); $('#player').hidden = true; document.body.classList.remove('has-player', 'playing'); $('#p-queue').hidden = true; $('#p-q').setAttribute('aria-expanded', 'false'); });
   audio.addEventListener('play', playState);
   audio.addEventListener('pause', playState);
@@ -2283,6 +2331,7 @@ function bind() {
     if (!audio.getAttribute('src')) return;
     const t = D.tById.get(P.q[P.pos]);
     toast(L(`Non riesco a riprodurre ${t ? '«' + esc(t.title) + '»' : 'questo brano'}: il formato non è letto da questo browser o il file non è raggiungibile.`, `I cannot play ${t ? '“' + esc(t.title) + '”' : 'this tune'}: this browser does not read the format, or the file cannot be reached.`), 5000);
+    if (P.src === 'apple' && t) { delete U.prev[t.id]; store.set('prev', U.prev); } // indirizzo scaduto: la prossima volta si ricerca
     showPlayer(t, 'bad');
     const my = P.tok;
     if (P.pos < P.q.length - 1) setTimeout(() => { if (my === P.tok) playAt(P.pos + 1); }, 1500);
@@ -2309,8 +2358,17 @@ function bind() {
 
 async function start() {
   applyLang();
+  $$('[data-lang]').forEach(b => b.addEventListener('click', () => setLang(b.dataset.lang)));
+  $('.skip').addEventListener('click', e => { e.preventDefault(); const m = $('#main'); m.focus({ preventScroll: true }); if (S.view !== 'riddim' || S.curR == null) scrollTo(0, 0); });
   try { await load(); }
-  catch (e) { $('#loadmsg').textContent = L('Non riesco a caricare i dati (', 'I cannot load the data (') + e.message + L('). Controlla la connessione e ricarica la pagina.', '). Check your connection and reload the page.'); return; }
+  catch (e) {
+    load.failed = true;
+    const why = esc(e.message), b = document.createElement('button');
+    setBoth($('#loadmsg'), `Non riesco a caricare i dati (${why}). Controlla la connessione e riprova.`, `I cannot load the data (${why}). Check your connection and try again.`);
+    b.type = 'button'; setBoth(b, 'Riprova', 'Try again'); b.addEventListener('click', () => location.reload());
+    $('#loadbar').parentNode.replaceWith(b); return;
+  }
+  S.ready = true;
   try { await loadLib(); } catch (e) { /* senza archivio locale si parte con la libreria vuota */ }
   renderHero(); renderLegend(); writeFilters(); initChart(); bind(); bindChart();
   $('#loading').hidden = true; $('#main').hidden = false;
