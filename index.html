@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="it" data-v="8e3697ce80">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Riddimario · Archivio dei riddim reggae, dub e dancehall</title>
+<meta name="description" content="Archivio dei riddim giamaicani: 9.067 riddim e 78.445 brani dagli anni Cinquanta a oggi, con anteprime, BPM, tonalità Camelot e set per DJ. The archive of Jamaican riddims, in Italian and English.">
+<link rel="canonical" href="https://nicdalic.github.io/riddimario-web/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Riddimario">
+<meta property="og:description" content="9.067 riddim, 78.445 brani: cerca, ascolta, prepara il set. The archive of Jamaican riddims.">
+<meta property="og:url" content="https://nicdalic.github.io/riddimario-web/">
+<meta property="og:image" content="https://nicdalic.github.io/riddimario-web/icons/condivisione.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Riddimario">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="theme-color" content="#17120e">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23f5c518'/%3E%3Ctext x='16' y='24' font-family='Arial Black,Arial' font-weight='900' font-size='21' text-anchor='middle' fill='%23151311'%3ER%3C/text%3E%3C/svg%3E">
+<meta name="claude:search" content="Archivio consultabile dei riddim reggae, dub e dancehall dagli anni Sessanta a oggi, con i brani incisi su ogni riddim. Si cerca per nome, anno, genere, produttore o artista, si ascoltano anteprime o i propri file e si prepara la scaletta di un DJ set. Interfaccia in italiano e inglese. Grafica da manifesto di sound system: rosso, oro, verde e nero, dischi 45 giri con etichetta colorata per genere. Simile a un database di riddim o a una crate per DJ.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Anton&family=Archivo:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="app.css?v=8e3697ce80">
+</head>
+<body>
+<a class="skip" href="#main" data-en="Skip to content">Vai al contenuto</a>
+<header id="top">
+  <a href="#" class="logo" id="logo" aria-label="Riddimario"><img src="img/leone-tondo.webp" width="160" height="160" alt=""><span>Riddimario</span></a>
+  <nav id="nav" aria-label="Sezioni" data-en-aria-label="Sections">
+    <a href="#" data-v="riddim" data-en="Riddims">Riddim</a>
+    <a href="#classifiche" data-v="classifiche"><span class="lg" data-en="Charts">Classifiche</span><span class="sh" data-en="Charts">Top</span></a>
+    <a href="#artisti" data-v="artisti" data-en="Artists">Artisti</a>
+    <a href="#set" data-v="set"><span class="lg" data-en="My set">Il mio set</span><span class="sh">Set</span></a>
+    <a href="#libreria" data-v="libreria" data-en="Library">Libreria</a>
+    <a href="#fonti" data-v="fonti" data-en="About">Fonti</a>
+  </nav>
+  <div class="lang" role="group" aria-label="Lingua / Language">
+    <button type="button" data-lang="it" lang="it" aria-label="Italiano" aria-pressed="true">IT</button><button type="button" data-lang="en" lang="en" aria-label="English" aria-pressed="false">EN</button>
+  </div>
+</header>
+
+<div id="loading" class="band">
+  <img class="lion" src="img/leone.webp" width="900" height="872" alt="">
+  <div>
+    <h1>Riddimario</h1>
+    <p id="loadmsg" role="status" data-en="Loading the archive…">Carico l'archivio…</p>
+    <div class="bar"><i id="loadbar"></i></div>
+  </div>
+</div>
+
+<main id="main" tabindex="-1" hidden>
+  <!-- RIDDIM: esploratore -->
+  <section id="v-riddim" class="view">
+    <div class="hero">
+      <picture class="scene"><source media="(max-width:700px)" srcset="img/apertura-m.webp" width="1000" height="890"><img src="img/apertura.webp" width="2200" height="1100" alt="" fetchpriority="high"></picture>
+      <div class="hero-in">
+        <h1 data-en="Every riddim,<br>every tune cut on it">Ogni riddim,<br>ogni brano inciso sopra</h1>
+        <p id="hero-sub"></p>
+        <div class="search">
+          <label class="vh" for="f-q" data-en="Search a riddim, a tune or an artist">Cerca un riddim, un brano o un artista</label>
+          <input id="f-q" type="search" placeholder="Riddim, brano o artista" data-en-placeholder="Riddim, tune or artist" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="f-sug" aria-autocomplete="list">
+          <ul id="f-sug" class="sug" role="listbox" aria-label="Suggerimenti" data-en-aria-label="Suggestions" hidden></ul>
+        </div>
+        <p class="tryit" id="tryit"></p>
+      </div>
+    </div>
+    <div class="frieze" aria-hidden="true"></div>
+    <div class="timeline band">
+      <div class="tl-head">
+        <h2 id="tl-title" data-en="Riddims by year">Riddim per anno</h2>
+        <p class="sub" id="tl-sub"></p>
+      </div>
+      <div id="tl" class="tl" role="group" aria-label="Numero di riddim per anno, colorati per genere: scegli un anno per filtrare" data-en-aria-label="Number of riddims per year, coloured by genre: pick a year to filter"></div>
+      <div id="tl-axis" class="tl-axis"></div>
+      <div id="legend" class="legend"></div>
+    </div>
+
+    <div class="explore band">
+      <form id="filters" class="filters" autocomplete="off">
+        <button type="button" id="f-toggle" class="ftoggle" aria-expanded="false" aria-controls="f-more">Filtri</button>
+        <div id="f-more" class="fmore">
+        <label><span data-en="Search in">Cerca in</span>
+          <select id="f-where">
+            <option value="all" data-en="Everything">Tutto</option>
+            <option value="riddim" data-en="Riddim names only">Solo nei nomi dei riddim</option>
+          </select>
+        </label>
+        <label><span data-en="From year">Dall'anno</span><input id="f-from" type="number" inputmode="numeric" min="1950" max="2030" placeholder="1965"></label>
+        <label><span data-en="To year">All'anno</span><input id="f-to" type="number" inputmode="numeric" min="1950" max="2030" placeholder="2026"></label>
+        <label><span data-en="Scene">Scena</span><select id="f-scene"><option value="">Tutte</option></select></label>
+        <label><span data-en="Tunes">Brani</span>
+          <select id="f-min">
+            <option value="1" data-en="Any number">Tutti</option>
+            <option value="5" data-en="5 or more">Almeno 5</option>
+            <option value="10" data-en="10 or more">Almeno 10</option>
+            <option value="25" data-en="25 or more">Almeno 25</option>
+            <option value="50" data-en="50 or more">Almeno 50</option>
+            <option value="100" data-en="100 or more">Almeno 100</option>
+          </select>
+        </label>
+        <label><span data-en="BPM from">BPM da</span><input id="f-bmin" type="number" inputmode="decimal" min="40" max="250" step="0.1" placeholder="74"></label>
+        <label><span data-en="BPM to">BPM a</span><input id="f-bmax" type="number" inputmode="decimal" min="40" max="250" step="0.1" placeholder="78"></label>
+        <label><span data-en="Key (Camelot)">Tonalità (Camelot)</span><select id="f-key"><option value="" data-en="Any">Tutte</option><option value="1A">1A · Abm</option><option value="1B">1B · B</option><option value="2A">2A · Ebm</option><option value="2B">2B · F#</option><option value="3A">3A · Bbm</option><option value="3B">3B · Db</option><option value="4A">4A · Fm</option><option value="4B">4B · Ab</option><option value="5A">5A · Cm</option><option value="5B">5B · Eb</option><option value="6A">6A · Gm</option><option value="6B">6B · Bb</option><option value="7A">7A · Dm</option><option value="7B">7B · F</option><option value="8A">8A · Am</option><option value="8B">8B · C</option><option value="9A">9A · Em</option><option value="9B">9B · G</option><option value="10A">10A · Bm</option><option value="10B">10B · D</option><option value="11A">11A · F#m</option><option value="11B">11B · A</option><option value="12A">12A · Dbm</option><option value="12B">12B · E</option></select></label>
+        <label><span data-en="Key match">Tonalità vicine</span>
+          <select id="f-kmode">
+            <option value="compat" data-en="Compatible">Compatibili</option>
+            <option value="exact" data-en="Exact">Solo quella</option>
+          </select>
+        </label>
+        <label><span data-en="Sort by">Ordina per</span>
+          <select id="f-sort">
+            <option value="tunes" data-en="Most recorded">Più incisi</option>
+            <option value="pop" data-en="Most played online">Più ascoltati online</option>
+            <option value="year" data-en="Year, oldest first">Anno, dal più vecchio</option>
+            <option value="-year" data-en="Year, newest first">Anno, dal più recente</option>
+            <option value="name" data-en="Name">Nome</option>
+            <option value="bpm">BPM</option>
+          </select>
+        </label>
+        <div class="chips" id="f-styles" role="group" aria-label="Genere" data-en-aria-label="Genre"></div>
+        <div class="checks">
+          <label class="ck"><input id="f-fam" type="checkbox"> <span data-en="Original riddims only (versions count within the family)">Solo riddim madre (le versioni contano nella famiglia)</span></label>
+          <label class="ck"><input id="f-unnamed" type="checkbox"> <span data-en="Include unnamed riddims">Mostra anche i riddim senza nome</span></label>
+          <label class="ck"><input id="f-own" type="checkbox"> <span data-en="Only those in my library">Solo quelli che ho in libreria</span></label>
+          <label class="ck"><input id="f-kall" type="checkbox"> <span data-en="Include uncertain keys (?)">Conta anche le tonalità incerte (?)</span></label>
+          <button type="button" id="f-reset" class="link" data-en="Clear filters">Azzera i filtri</button>
+        </div>
+        </div>
+      </form>
+
+      <div class="split">
+        <div class="list-col">
+          <p class="count" id="r-count"></p>
+          <p class="count" id="r-people"></p>
+          <ol id="r-list" class="rlist"></ol>
+          <button type="button" id="r-more" class="more" hidden>Mostra altri</button>
+        </div>
+        <article id="r-detail" class="detail"></article>
+      </div>
+    </div>
+  </section>
+
+  <!-- ARTISTI -->
+  <section id="v-artisti" class="view band" hidden>
+    <div class="ph ph-artisti"><h1 data-en="Artists and producers">Artisti e produttori</h1></div>
+    <div class="split">
+      <div class="list-col">
+        <label class="q"><span data-en="Search artists and producers">Cerca artista o produttore</span><input id="a-q" type="search" placeholder="es. Beres Hammond, King Jammy" data-en-placeholder="e.g. Beres Hammond, King Jammy"></label>
+        <p class="count" id="a-count"></p>
+        <ol id="a-list" class="alist"></ol>
+      </div>
+      <article id="a-detail" class="detail"></article>
+    </div>
+  </section>
+
+  <!-- CLASSIFICHE -->
+  <section id="v-classifiche" class="view band" hidden>
+    <div class="ph ph-classifiche"><h1 data-en="Charts">Classifiche</h1></div>
+    <p class="lead" data-en="The most important riddims by genre, period, scene or artist, each with a tune to start from. Play the whole chart, add tunes to your set one by one, or save the chart as a set.">I riddim più importanti per genere, periodo, scena o artista, ognuno con il brano da cui partire. Puoi ascoltare la classifica di seguito, aggiungere i brani al set uno per uno o salvarla intera come set.</p>
+    <form id="c-form" class="cform" autocomplete="off">
+      <div class="seg"><span data-en="How many">Quanti</span>
+        <div role="group" aria-label="Quanti riddim in classifica" data-en-aria-label="How many riddims in the chart">
+          <button type="button" class="chip" data-n="30" aria-pressed="false">Top 30</button>
+          <button type="button" class="chip" data-n="50" aria-pressed="false">Top 50</button>
+          <button type="button" class="chip" data-n="100" aria-pressed="false">Top 100</button>
+        </div>
+      </div>
+      <label><span data-en="Genre">Genere</span><select id="c-style"></select></label>
+      <label><span data-en="Period">Periodo</span>
+        <select id="c-per">
+          <option value="" data-en="All years">Tutti gli anni</option>
+          <option value="1950" data-en="Up to 1959">Fino al 1959</option>
+          <option value="1960" data-en="1960s">Anni ’60</option>
+          <option value="1970" data-en="1970s">Anni ’70</option>
+          <option value="1980" data-en="1980s">Anni ’80</option>
+          <option value="1990" data-en="1990s">Anni ’90</option>
+          <option value="2000" data-en="2000s">Anni 2000</option>
+          <option value="2010" data-en="2010s">Anni 2010</option>
+          <option value="2020" data-en="Since 2020">Dal 2020</option>
+          <option value="custom" data-en="Pick the years…">Scegli gli anni…</option>
+        </select>
+      </label>
+      <div class="c-years" id="c-years" hidden>
+        <label><span data-en="From year">Dall'anno</span><input id="c-from" type="number" inputmode="numeric" min="1950" max="2030" placeholder="1975"></label>
+        <label><span data-en="To year">All'anno</span><input id="c-to" type="number" inputmode="numeric" min="1950" max="2030" placeholder="1985"></label>
+      </div>
+      <label><span data-en="Scene">Scena</span><select id="c-scene"></select></label>
+      <label><span data-en="Ranked by">Criterio</span>
+        <select id="c-crit">
+          <option value="tunes" data-en="Most recorded">Più incisi</option>
+          <option value="years" data-en="Longest running">Incisi più a lungo</option>
+          <option value="versions" data-en="Most re-played">Più rifatti</option>
+          <option value="pop" data-en="Most listened to">Più ascoltati</option>
+        </select>
+      </label>
+      <label><span data-en="Suggested tune">Brano proposto</span>
+        <select id="c-pick">
+          <option value="orig" data-en="The original">L'originale</option>
+          <option value="pop" data-en="The most played online">Il più ascoltato online</option>
+        </select>
+      </label>
+      <div class="c-who">
+        <label><span data-en="Artist or producer">Artista o produttore</span><input id="c-who" type="search" placeholder="Facoltativo, es. Sizzla o King Tubby" data-en-placeholder="Optional, e.g. Sizzla or King Tubby" spellcheck="false"></label>
+        <div id="c-whosug" class="whosug"></div>
+      </div>
+      <label class="ck"><input id="c-fam" type="checkbox"> <span data-en="One riddim per family (the original or one of its versions, not both)">Un solo riddim per famiglia (l’originale o una sua versione, non entrambi)</span></label>
+    </form>
+    <p id="c-note" class="sub c-note"></p>
+    <div class="c-head">
+      <h2 id="c-title"></h2>
+      <div class="set-actions">
+        <button type="button" id="c-play" data-en="Play the chart">Ascolta la classifica</button>
+        <button type="button" id="c-save" class="ghost" data-en="Save as a set">Salva come set</button>
+        <button type="button" id="c-copy" class="ghost" data-en="Copy the list">Copia elenco</button>
+      </div>
+    </div>
+    <p id="c-count" class="count"></p>
+    <div class="tscroll"><table class="tt ct">
+      <thead><tr><th class="rk">#</th><th>Riddim</th><th data-en="Suggested tune">Brano proposto</th><th id="c-mh" class="mt"></th><th></th></tr></thead>
+      <tbody id="c-list"></tbody>
+    </table></div>
+    <p class="m" data-en="Play starts your own file if it is in your library, otherwise a 30-second preview, then carries on with the next tunes in the chart. The suggested tune is either the original or the one most played on ListenBrainz, as you choose above; with no listening data it is the original, then one of your files, then the first known recording. With an artist selected it is one of their tunes. Use “Change tune” to pick your own: Riddimario remembers it in every chart.">Il tasto play suona il tuo file, se è in libreria, altrimenti un'anteprima di 30 secondi, e prosegue con i brani successivi della classifica. Il brano proposto è il più ascoltato su ListenBrainz oppure l'originale, come scegli sopra; senza dati di ascolto vale l'originale, poi uno dei tuoi file, poi la prima incisione nota. Con un artista scelto è un suo brano. Con «Cambia brano» scegli il tuo, e Riddimario lo ricorda in tutte le classifiche.</p>
+  </section>
+
+  <!-- SET -->
+  <section id="v-set" class="view band" hidden>
+    <div class="ph ph-set"><h1 data-en="My set">Il mio set</h1></div>
+    <div class="set-head">
+      <div class="set-tools">
+        <label><span>Set</span><select id="s-pick"></select></label>
+        <button type="button" id="s-new" data-en="New set">Nuovo set</button>
+        <button type="button" id="s-rename" data-en="Rename">Rinomina</button>
+        <button type="button" id="s-del" class="ghost" data-en="Delete set">Elimina set</button>
+      </div>
+    </div>
+    <p class="sub" id="s-sum"></p>
+    <div class="set-actions">
+      <button type="button" id="s-play" data-en="Play the set">Ascolta il set</button>
+      <button type="button" id="s-m3u" data-en="Export M3U8">Esporta M3U8</button>
+      <button type="button" id="s-txt" data-en="Copy the list">Copia l'elenco</button>
+    </div>
+    <ol id="s-list" class="slist"></ol>
+    <div id="s-suggest" class="suggest"></div>
+  </section>
+
+  <!-- LIBRERIA -->
+  <section id="v-libreria" class="view band" hidden>
+    <div class="ph ph-libreria"><h1 data-en="My library">La mia libreria</h1></div>
+    <p class="lead"><span data-en="Connect the folder with your music files: Riddimario recognises the tunes that are in the archive, plays them in full and reads BPM and key from the tags (those written by Serato, Traktor, Mixed In Key). If they are missing, it can measure them from the audio. If you use rekordbox, import the XML file of your collection. Your files stay on your device: nothing is uploaded.">Collega la cartella dei tuoi file musicali: Riddimario riconosce i brani presenti nell'archivio, li fa suonare per intero e legge BPM e tonalità dai tag (quelli scritti da Serato, Traktor, Mixed In Key). Se mancano, può misurarli dall'audio. Se usi rekordbox, importa il file XML della collezione. I file restano sul tuo dispositivo: niente viene caricato online.</span> <span id="l-phone" data-en="Phones often cannot open a whole folder: use a computer.">Sul telefono la scelta di una cartella spesso non è disponibile: usa il computer.</span></p>
+    <div class="lib-actions">
+      <button type="button" id="l-dir" data-en="Choose the music folder">Scegli la cartella musica</button>
+      <label class="filebtn"><span id="l-dir2t" data-en="Choose files (if the first button does not work)">Scegli i file (se il primo tasto non funziona)</span><input id="l-dir2" class="vh" type="file" webkitdirectory multiple></label>
+      <label class="filebtn"><span data-en="Import rekordbox XML">Importa XML di rekordbox</span><input id="l-rb" class="vh" type="file" accept=".xml"></label>
+      <button type="button" id="l-clear" class="ghost" data-en="Forget the library">Dimentica la libreria</button>
+    </div>
+    <label class="rootp"><span data-en="Folder path on disk (for M3U8 playlists)">Percorso della cartella sul disco (per le playlist M3U8)</span>
+      <input id="l-root" type="text" placeholder="/Users/nome/Music/Reggae" data-en-placeholder="/Users/name/Music/Reggae" spellcheck="false">
+    </label>
+    <p id="l-status" class="status"></p>
+    <div class="bar" id="l-barwrap" hidden><i id="l-bar"></i></div>
+    <div id="l-stats" class="lib-stats"></div>
+    <p><button type="button" id="l-meas" hidden>Misura BPM e tonalità</button></p>
+    <details id="l-unmatched-wrap" class="unmatched"><summary><span data-en="Not recognised">Non riconosciuti</span> <span id="l-unmatched-n"></span></summary><p class="dim small" data-en="Titles I cannot find in the archive: it often helps if the file name is “Artist - Title” or the tags are filled in.">Titoli che non trovo nell'archivio: spesso basta che il nome del file sia «Artista - Titolo» o che i tag siano compilati.</p><ol id="l-unmatched" class="small-list"></ol></details>
+    <h2 data-en="My data">I miei dati</h2>
+    <p data-en="Sets, BPM, keys and your corrections of riddims and genres stay in this browser. Save a copy now and then.">Set, BPM, tonalità e correzioni di riddim e genere restano in questo browser. Fai una copia ogni tanto.</p>
+    <div class="lib-actions">
+      <button type="button" id="d-export" data-en="Save a copy of my data">Salva una copia dei miei dati</button>
+      <label class="filebtn"><span data-en="Restore from a copy">Ripristina da copia</span><input id="d-import" class="vh" type="file" accept=".json"></label>
+    </div>
+  </section>
+
+  <!-- FONTI -->
+  <section id="v-fonti" class="view band" hidden>
+    <div class="ph ph-fonti"><h1 data-en="Sources and method">Fonti e metodo</h1></div>
+    <div class="prose" id="fonti-body"></div>
+  </section>
+</main>
+<div class="frieze" aria-hidden="true"></div>
+<footer class="foot">
+  <img class="lion" src="img/leone.webp" width="900" height="872" loading="lazy" alt="Il Leone di Giuda con corona, bastone e nastro" data-en-alt="The Lion of Judah with crown, staff and ribbon">
+  <div>
+    <p class="fq" data-en="Red, gold and green.">Rosso, oro e verde.</p>
+    <p data-en="Riddimario is a non-commercial archive, made out of love for Jamaican music and the people who created it.">Riddimario è un archivio senza scopo di lucro, fatto per amore della musica giamaicana e di chi l'ha creata.</p>
+    <p><span data-en="Data:">Dati:</span> <a href="https://riddim-id.com" target="_blank" rel="noopener">Riddim-ID</a> · <a href="https://musicbrainz.org" target="_blank" rel="noopener">MusicBrainz</a> · <a href="https://listenbrainz.org" target="_blank" rel="noopener">ListenBrainz</a>. <span data-en="BPM and keys:">BPM e tonalità:</span> <a href="https://acousticbrainz.org" target="_blank" rel="noopener">AcousticBrainz</a> · <a href="https://getsongbpm.com" target="_blank" rel="noopener">GetSongBPM</a>. <a href="#fonti" data-en="Sources and method">Fonti e metodo</a></p>
+  </div>
+</footer>
+<svg class="vh" aria-hidden="true"><defs>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.2v15.6a1 1 0 0 0 1.5.86l13-7.8a1 1 0 0 0 0-1.72l-13-7.8A1 1 0 0 0 7 4.2Z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M6 4h4.5v16H6zM13.500 4H18v16h-4.500z"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M4 5.500v13a1 1 0 0 0 1.550.830L16 12.500V19h3V5h-3v6.500L5.550 4.670A1 1 0 0 0 4 5.500Z"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><path d="M20 5.500v13a1 1 0 0 1-1.550.830L8 12.500V19H5V5h3v6.500l10.450-6.830A1 1 0 0 1 20 5.500Z"/></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 2.500 6.800 7.700l1.400 1.400L11 6.300V15h2V6.300l2.800 2.800 1.400-1.400zM5 11v10h14V11h-3v2h1v6H7v-6h1v-2z"/></symbol>
+</defs></svg>
+
+<div id="player" class="player" role="region" aria-label="Lettore" data-en-aria-label="Player" hidden>
+  <span class="disc mini" id="p-disc" aria-hidden="true"></span>
+  <button type="button" id="p-prev" aria-label="Brano precedente" data-en-aria-label="Previous tune"><svg class="i" aria-hidden="true"><use href="#i-prev"/></svg></button>
+  <button type="button" id="p-play" aria-label="Riproduci"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg></button>
+  <button type="button" id="p-next" aria-label="Brano successivo" data-en-aria-label="Next tune"><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button>
+  <div class="p-info">
+    <b id="p-title"></b>
+    <span id="p-sub"></span>
+    <input id="p-seek" type="range" min="0" max="1000" value="0" aria-label="Posizione" data-en-aria-label="Position">
+  </div>
+  <button type="button" id="p-q" aria-expanded="false" aria-controls="p-queue" data-en="Queue">Coda</button>
+  <button type="button" id="p-x" aria-label="Chiudi il lettore" data-en-aria-label="Close the player">×</button>
+  <ol id="p-queue" class="pqueue" hidden></ol>
+</div>
+<audio id="audio" preload="none"></audio>
+<div id="toast" class="toast" role="status" hidden></div>
+<dialog id="dlg" aria-labelledby="dlg-msg"><form method="dialog" id="dlg-form"><p id="dlg-msg"></p><input id="dlg-in" type="text" aria-labelledby="dlg-msg"><menu><button value="cancel" class="ghost" data-en="Cancel">Annulla</button><button value="ok" id="dlg-ok">OK</button></menu></form></dialog>
+<dialog id="fix" aria-labelledby="fix-t">
+  <h2 id="fix-t"></h2>
+  <p id="fix-w"></p>
+  <label class="fixq"><span data-en="Correct riddim">Riddim giusto</span><input id="fix-q" type="search" autocomplete="off" placeholder="Cerca per nome" data-en-placeholder="Search by name"></label>
+  <ul id="fix-l"></ul>
+  <form method="dialog"><menu><button type="button" id="fix-back" class="ghost" hidden data-en="Put it back">Rimetti com'era</button><button value="cancel" class="ghost" data-en="Close">Chiudi</button></menu></form>
+</dialog>
+
+<script src="lib/id3.js?v=8e3697ce80"></script>
+<script src="lib/analyze.js?v=8e3697ce80"></script>
+<script src="app.js?v=8e3697ce80"></script>
+</body>
+</html>

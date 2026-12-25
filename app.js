@@ -1,0 +1,2321 @@
+// Riddimario — archivio dei riddim. Codice semplice, senza librerie.
+'use strict';
+{
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ESC[c]);
+const FOLD = { 'ø': 'o', 'ł': 'l', 'ß': 'ss', 'æ': 'ae', 'œ': 'oe', 'đ': 'd', 'ð': 'd', 'þ': 'th', 'ı': 'i' };
+const norm = s => String(s ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  .replace(/[øłßæœđðþı]/g, c => FOLD[c])
+  // sigle puntate tutte attaccate: «T.O.K.» = «tok», come lo scrivono Apple Music e i nomi dei file
+  .replace(/\b(?:[a-z0-9]\.){2,}[a-z0-9]?\.?/g, m => m.replace(/\./g, '')).replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
+/* ---------- lingua ---------- */
+// L(italiano, inglese) sceglie il testo; plur traduce da solo i nomi che si contano (dizionario NOUN). I testi fissi della pagina
+// hanno la versione inglese in data-en (e data-en-placeholder, data-en-aria-label): li applica applyLang.
+let LANG = 'it';
+const L = (it, en) => LANG === 'en' ? en : it;
+const loc = () => L('it-IT', 'en-GB');
+const NF = {};
+const fmt = n => {
+  if (!NF[LANG]) { try { NF[LANG] = new Intl.NumberFormat(loc(), { useGrouping: 'always' }); } catch (e) { NF[LANG] = new Intl.NumberFormat(loc()); } }
+  return NF[LANG].format(Number(n || 0));
+};
+const NOUN = {
+  'brano': ['tune', 'tunes'], 'riddim': ['riddim', 'riddims'], 'riddim trovato': ['riddim found', 'riddims found'], 'brano trovato': ['matching tune', 'matching tunes'],
+  'versione': ['version', 'versions'], 'ascolto': ['play', 'plays'], 'brano confermato': ['tune confirmed', 'tunes confirmed'], 'attribuzione corretta': ['credit corrected', 'credits corrected'],
+  'persona o gruppo': ['person or group', 'people and groups'], 'brano come artista': ['tune as artist', 'tunes as artist'], 'brano prodotto': ['tune produced', 'tunes produced'],
+  'riddim prodotto': ['riddim produced', 'riddims produced'], 'salto di tempo': ['tempo jump', 'tempo jumps'], 'brano riconosciuto': ['tune recognised', 'tunes recognised'],
+  'riddim coperto': ['riddim covered', 'riddims covered'], 'file audio': ['audio file', 'audio files'], 'file non leggibile': ['file could not be read', 'files could not be read'], 'tuo file': ['file of yours', 'files of yours'],
+  'set': ['set', 'sets'], 'preferito': ['favourite', 'favourites'], 'brano aggiunto': ['tune added', 'tunes added'], 'anno': ['year', 'years'],
+  'attribuzione è stata corretta': ['credit has been corrected', 'credits have been corrected'], 'brano è segnato': ['tune is marked', 'tunes are marked']
+};
+const noun = (n, one, many) => LANG === 'en' && NOUN[one] ? NOUN[one][n === 1 ? 0 : 1] : n === 1 ? one : many;
+const plur = (n, one, many) => `${fmt(n)} ${noun(n, one, many)}`;
+const quot = x => L(`«${x}»`, `“${x}”`);
+// testo di un elemento nelle due lingue: resta giusto anche quando si cambia lingua
+function setBoth(el, it, en) { el._it = it; el.dataset.en = en; el.innerHTML = L(it, en); }
+function applyLang() {
+  document.documentElement.lang = LANG;
+  for (const el of document.querySelectorAll('[data-en]')) { if (el._it === undefined) el._it = el.innerHTML; el.innerHTML = L(el._it, el.dataset.en); }
+  for (const a of ['placeholder', 'aria-label', 'alt']) for (const el of document.querySelectorAll(`[data-en-${a}]`)) {
+    const k = '_it_' + a;
+    if (el[k] === undefined) el[k] = el.getAttribute(a);
+    el.setAttribute(a, L(el[k], el.getAttribute('data-en-' + a)));
+  }
+  for (const b of document.querySelectorAll('[data-lang]')) b.setAttribute('aria-pressed', String(b.dataset.lang === LANG));
+}
+const icon = k => `<svg class="i" aria-hidden="true"><use href="#i-${k}"/></svg>`;
+// parole della ricerca: tutte devono comparire, in qualsiasi ordine («teng sleng», «sizzla kalonji»); «&» e «and» non contano
+const qWords = q => { const w = q.split(' ').filter(x => x && x !== 'and'); return w.length ? w : q.split(' ').filter(Boolean); };
+const hasAll = (ws, hay) => ws.every(w => hay.includes(w));
+const AUDIO_RE = /\.(mp3|m4a|aac|alac|mp4|flac|wav|aif|aiff|ogg|opus)$/i;
+
+/* ---------- memoria locale ---------- */
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('rm.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem('rm.' + k, JSON.stringify(v)); } catch (e) { /* spazio pieno o non disponibile */ } }
+};
+// lingua: indirizzo con ?lang=en, poi la scelta fatta in precedenza, poi quella del browser
+LANG = (() => {
+  const u = (/[?&]lang=(it|en)\b/.exec(location.search) || [])[1], k = store.get('lang', '');
+  return u || (k === 'it' || k === 'en' ? k : /^it\b/i.test(navigator.language || '') ? 'it' : 'en');
+})();
+const idb = (() => {
+  let p = null;
+  const open = () => p || (p = new Promise((res, rej) => {
+    try {
+      const r = indexedDB.open('riddimario', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('kv');
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+      r.onblocked = () => rej(new Error('bloccato'));
+    } catch (e) { rej(e); }
+  }));
+  // se il browser non risponde (succede in Safari e nei riquadri), dopo qualche secondo si va avanti senza
+  const limit = (pr, ms) => Promise.race([pr, new Promise((_, rej) => setTimeout(() => rej(new Error('tempo scaduto')), ms))]);
+  const tx = async (mode, fn) => {
+    const db = await open();
+    return new Promise((res, rej) => {
+      const t = db.transaction('kv', mode);
+      const q = fn(t.objectStore('kv'));
+      t.oncomplete = () => res(q && q.result);
+      t.onerror = () => rej(t.error);
+      t.onabort = () => rej(t.error || new Error('interrotto'));
+    });
+  };
+  return {
+    get: k => limit(tx('readonly', s => s.get(k)), 4000).catch(() => undefined),
+    set: (k, v) => limit(tx('readwrite', s => s.put(v, k)), 15000).catch(() => undefined),
+    del: k => limit(tx('readwrite', s => s.delete(k)), 4000).catch(() => undefined)
+  };
+})();
+
+/* ---------- dati ---------- */
+const D = { meta: null, R: [], rById: new Map(), T: [], tById: new Map(), tByRiddim: new Map(), P: new Map(), L: new Map(),
+  A: [], links: new Map(), tByArtist: new Map(), tByProd: new Map(), rByProd: new Map(), family: new Map() };
+const okObj = v => v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+const U = {
+  fav: new Set(Array.isArray(store.get('fav', [])) ? store.get('fav', []) : []),
+  rk: okObj(store.get('rk', {})),          // riddim -> {b: bpm, k: tonalita} inseriti a mano
+  styleFix: okObj(store.get('styleFix', {})),
+  pick: okObj(store.get('pick', {})),      // riddim -> brano scelto per le classifiche
+  tfix: okObj(store.get('tfix', {})),      // brano -> riddim giusto, corretto da te
+  an: okObj(store.get('an', {})),          // brano -> [bpm, tonalità, sicurezza bpm, sicurezza tonalità] misurati durante l'ascolto
+  sets: store.get('sets', null),
+  prev: okObj(store.get('prev', {}))        // cache anteprime Apple: brano -> [indirizzo, disco] o ''
+};
+// la scelta delle anteprime ora richiede la stessa incisione: quelle ricordate con le regole precedenti si ricercano
+if (store.get('prevV', 0) !== 3) { U.prev = {}; store.set('prev', U.prev); store.set('prevOrder', []); store.set('prevV', 3); }
+if (!U.sets || !Array.isArray(U.sets.list) || !U.sets.list.length) U.sets = { cur: 's1', list: [{ id: 's1', name: L('Il mio set', 'My set'), items: [] }] };
+const saveUser = () => { store.set('fav', [...U.fav]); store.set('rk', U.rk); store.set('styleFix', U.styleFix); store.set('sets', U.sets); store.set('pick', U.pick); store.set('tfix', U.tfix); };
+
+const LIB = { byTune: new Map(), unmatched: [], rbUnmatched: [], scanned: '', total: 0, rbTotal: 0, files: new Map(), dir: null, ownByRiddim: new Map() };
+const S = { meas: new Set(), fixing: false, netBlocked: false, view: 'riddim', curR: null, curP: null, page: 150, list: [], aList: [], chart: [] };
+
+async function fetchJSON(name, onBytes) {
+  const v = document.documentElement.dataset.v; // numero della versione pubblicata: dati e codice restano sempre allineati
+  const res = await fetch('data/' + name + (v ? '?v=' + v : ''));
+  if (!res.ok) throw new Error(name + ' ' + res.status);
+  if (!res.body || !res.body.getReader) { const j = await res.json(); onBytes((D.meta && D.meta.sizes && D.meta.sizes[name]) || 0); return j; }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value); n += value.length; onBytes(value.length);
+  }
+  const all = new Uint8Array(n);
+  let o = 0;
+  for (const c of chunks) { all.set(c, o); o += c.length; }
+  return JSON.parse(new TextDecoder().decode(all));
+}
+
+function rowsToObjects(rows, fields) {
+  return rows.map(r => { const o = {}; fields.forEach((f, i) => { o[f] = r[i]; }); return o; });
+}
+
+async function load() {
+  const meta = await fetchJSON('meta.json', () => {});
+  D.meta = meta;
+  const total = Object.values(meta.sizes || {}).reduce((a, b) => a + b, 0) || 1;
+  let got = 0;
+  const bar = $('#loadbar'), msg = $('#loadmsg');
+  const tick = n => { got += n; bar.style.width = Math.min(100, got / total * 100).toFixed(1) + '%'; msg.textContent = L(`Carico l'archivio… ${dec((got / 1e6).toFixed(1))} di ${dec((total / 1e6).toFixed(1))} MB`, `Loading the archive… ${(got / 1e6).toFixed(1)} of ${(total / 1e6).toFixed(1)} MB`); };
+  const [rr, tt, pp, ll, aa, vv] = await Promise.all([...['riddims.json', 'tunes.json', 'people.json', 'labels.json', 'albums.json'].map(f => fetchJSON(f, tick)),
+    fetchJSON('links.json', tick).catch(() => [])]); // senza l'elenco delle verifiche l'archivio funziona lo stesso
+  msg.textContent = L('Preparo l\'archivio…', 'Getting the archive ready…');
+  await new Promise(r => setTimeout(r, 0));
+  for (const p of rowsToObjects(pp, meta.peopleFields)) { p.n = norm(p.name); p.nt = 0; p.np = 0; p.nr = 0; D.P.set(p.id, p); }
+  for (const l of rowsToObjects(ll, meta.labelFields)) D.L.set(l.id, l);
+  for (const v of vv) D.links.set(v[0], { st: v[1], alt: v[2], why: v[3], disc: v[4] || '' });
+  D.A = rowsToObjects(aa, meta.albumFields);
+  D.R = rowsToObjects(rr, meta.riddimFields);
+  for (const r of D.R) {
+    // i riddim senza nome della fonte si chiamano «~Unknown (285)»: in italiano «Senza nome (285)»
+    if (/^~unknown/i.test(r.name)) r.un = r.name.replace(/^~unknown\s*/i, '');
+    nameRiddim(r);
+    r.styleAuto = r.style;
+    if (U.styleFix[r.id]) r.style = U.styleFix[r.id];
+    D.rById.set(r.id, r);
+    if (!D.family.has(r.root)) D.family.set(r.root, []);
+    D.family.get(r.root).push(r.id);
+    for (const p of r.producers) { if (!D.rByProd.has(p)) D.rByProd.set(p, []); D.rByProd.get(p).push(r.id); const pe = D.P.get(p); if (pe) pe.nr++; }
+  }
+  D.T = rowsToObjects(tt, meta.tuneFields);
+  D.T.forEach((t, i) => {
+    t.i = i;
+    t.r0 = t.riddim;
+    if (U.tfix[t.id] && D.rById.has(U.tfix[t.id])) t.riddim = U.tfix[t.id];
+    t.tn = norm(t.title);
+    t.an = norm(t.artists.map(a => (D.P.get(a) || {}).name || '').join(' '));
+    D.tById.set(t.id, t);
+    if (!D.tByRiddim.has(t.riddim)) D.tByRiddim.set(t.riddim, []);
+    D.tByRiddim.get(t.riddim).push(t);
+    for (const a of t.artists) { if (!D.tByArtist.has(a)) D.tByArtist.set(a, []); D.tByArtist.get(a).push(t); const pe = D.P.get(a); if (pe) pe.nt++; }
+    for (const a of t.producers) { if (!D.tByProd.has(a)) D.tByProd.set(a, []); D.tByProd.get(a).push(t); const pe = D.P.get(a); if (pe) pe.np++; }
+  });
+  for (const k of Object.keys(U.an)) { const t = D.tById.get(+k); if (t) S.meas.add(t.riddim); }
+  recount();
+}
+function nameRiddim(r) {
+  if (r.un !== undefined) r.name = L('Senza nome ', 'Unnamed ') + r.un;
+  r.n = norm([r.name, ...(r.alt || [])].join(' '));
+  r.nn = norm(r.name);
+}
+// conteggi dei riddim toccati dalle tue correzioni
+function recount() {
+  const touched = new Set();
+  for (const k of Object.keys(U.tfix)) { const t = D.tById.get(+k); if (t) { touched.add(t.r0); touched.add(t.riddim); } }
+  for (const id of recount.last || []) touched.add(id);
+  recount.last = touched;
+  const roots = new Set();
+  for (const id of touched) {
+    const r = D.rById.get(id), ts = D.tByRiddim.get(id) || [], ys = ts.map(t => t.year).filter(Boolean);
+    if (!r) continue;
+    r.tunes = ts.length; r.dubs = ts.filter(t => t.flags & 2).length; r.pop = ts.reduce((a, t) => a + (t.pop || 0), 0);
+    r.firstTune = ys.length ? Math.min(...ys) : 0; r.lastTune = ys.length ? Math.max(...ys) : 0;
+    roots.add(r.root);
+  }
+  for (const id of roots) { const f = D.family.get(id) || [], n = f.reduce((a, x) => a + D.rById.get(x).tunes, 0); f.forEach(x => { D.rById.get(x).familyTunes = n; }); }
+}
+// sposta un brano su un altro riddim (rid = 0: torna all'attribuzione dell'archivio)
+function moveTune(tid, rid) {
+  const t = D.tById.get(tid);
+  if (!t) return;
+  const to = rid && D.rById.has(rid) ? rid : t.r0;
+  if (to === t.r0) delete U.tfix[tid]; else U.tfix[tid] = to;
+  if (to !== t.riddim) {
+    const from = D.tByRiddim.get(t.riddim) || [], i = from.indexOf(t);
+    if (i >= 0) from.splice(i, 1);
+    recount.last = new Set([...(recount.last || []), t.riddim, to]);
+    t.riddim = to;
+    if (!D.tByRiddim.has(to)) D.tByRiddim.set(to, []);
+    D.tByRiddim.get(to).push(t);
+  }
+  recount(); recomputeOwn(); saveUser();
+}
+
+/* ---------- utilita ---------- */
+const names = ids => ids.map(id => (D.P.get(id) || {}).name || '?').join(' & ');
+const STYLE_EN = { mento: 'Mento, calypso and R&B', digital: 'Digital and ragga', onedrop: 'One drop and new roots', unknown: 'Cannot be estimated' };
+const SCENE_EN = { jm: 'Jamaica', uk: 'United Kingdom', eu: 'Europe', us: 'North America', car: 'Other Caribbean', jp: 'Japan', other: 'Other', unknown: 'Not stated' };
+const styleName = s => LANG === 'en' && STYLE_EN[s] || D.meta.styles[s] || s;
+const sceneName = s => LANG === 'en' && SCENE_EN[s] || D.meta.scenes[s] || s;
+const noYear = () => L('s.d.', 'n.d.');
+const unkArtist = () => L('artista sconosciuto', 'unknown artist');
+const inLib = () => L('in libreria', 'in library');
+// disco 45 giri con il foro grande e l'etichetta del colore del genere: piccolo negli elenchi, grande nella scheda
+const disc = s => `<span class="disc" style="--c:var(--s-${esc(s)})" aria-hidden="true"></span>`;
+function bigDisc(r) {
+  const nm = r.name.length > 24 ? r.name.slice(0, 23).trim() + '…' : r.name, size = nm.length > 18 ? 12 : nm.length > 12 ? 14.5 : 17;
+  const ring = [97, 91, 85, 79, 73].map(x => `<circle cx="100" cy="100" r="${x}"/>`).join('');
+  return `<svg class="big45" data-s="${esc(r.style)}" style="--c:var(--s-${esc(r.style)})" viewBox="0 0 200 200" aria-hidden="true"><defs><path id="lb1" d="M48 100a52 52 0 0 1 104 0"/></defs>
+    <circle class="v" cx="100" cy="100" r="100"/><g class="g">${ring}</g><path class="sh" d="M100 100 34 25A100 100 0 0 1 72 4ZM100 100l66 75a100 100 0 0 1-38 21Z"/><circle class="l" cx="100" cy="100" r="66"/>
+    <text class="t" font-size="${size}"><textPath href="#lb1" startOffset="50%" text-anchor="middle">${esc(nm)}</textPath></text>
+    <text class="t" x="100" y="141" font-size="15" text-anchor="middle">${r.year || ''}</text><text class="t s" x="100" y="154" font-size="8.500" text-anchor="middle">45 RPM</text>
+    <circle class="h" cx="100" cy="100" r="25"/></svg>`;
+}
+const dot = s => `<i class="dot" style="background:var(--s-${esc(s)})"></i>`;
+const yt = q => 'https://www.youtube.com/results?search_query=' + encodeURIComponent(q);
+const ridUrl = r => `https://riddim-id.com/riddims/${r.id}/${encodeURIComponent(r.slug || '')}`;
+function toast(html, ms = 4200) {
+  const t = $('#toast');
+  t.innerHTML = html; t.hidden = false;
+  clearTimeout(toast.h); toast.h = setTimeout(() => { t.hidden = true; }, ms);
+}
+const hideToast = () => { clearTimeout(toast.h); $('#toast').hidden = true; };
+function ask(message, value = '', withInput = true, okLabel = 'OK') { // messaggio e pulsanti già nella lingua giusta
+  const d = $('#dlg');
+  $('#dlg-msg').textContent = message;
+  $('#dlg-ok').textContent = okLabel;
+  const inp = $('#dlg-in');
+  inp.hidden = !withInput; inp.value = value;
+  inp.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); d.close('ok'); } };
+  d.returnValue = '';
+  if (d.open) d.close('');
+  return new Promise(res => {
+    d.onclose = () => res(d.returnValue === 'ok' ? (withInput ? inp.value.trim() : true) : null);
+    try { d.showModal(); } catch (e) { res(null); }
+    if (withInput) setTimeout(() => inp.focus(), 30);
+  });
+}
+async function saveFile(name, text, type) {
+  if (window.claude && window.claude.use) { // dentro Claude: si passa dalla capacita "downloads"
+    try {
+      const dl = await window.claude.use('downloads');
+      if (dl) { await dl.save({ filename: name, data: text }); return true; }
+    } catch (e) { return !!(e && e.code === 'declined'); }
+  }
+  try {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type }));
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    return true;
+  } catch (e) { return false; }
+}
+async function copyText(text, msg) {
+  try { await navigator.clipboard.writeText(text); toast(msg || L('Copiato negli appunti', 'Copied to the clipboard')); }
+  catch (e) { toast(L('Copia non riuscita: questo browser blocca gli appunti', 'Copy failed: this browser blocks the clipboard')); }
+}
+
+/* ---------- tonalita e Camelot ---------- */
+const CAM_MIN = { ab: 1, 'g#': 1, eb: 2, 'd#': 2, bb: 3, 'a#': 3, f: 4, c: 5, g: 6, d: 7, a: 8, e: 9, b: 10, 'f#': 11, gb: 11, db: 12, 'c#': 12 };
+const CAM_MAJ = { b: 1, cb: 1, 'f#': 2, gb: 2, db: 3, 'c#': 3, ab: 4, 'g#': 4, eb: 5, 'd#': 5, bb: 6, 'a#': 6, f: 7, c: 8, g: 9, d: 10, a: 11, e: 12 };
+function camelot(k) {
+  if (!k) return '';
+  const s = String(k).trim().toLowerCase().replace(/♯/g, '#').replace(/♭/g, 'b');
+  let m = s.match(/^0?(\d{1,2})\s*([ab])$/);
+  if (m && +m[1] >= 1 && +m[1] <= 12) return +m[1] + m[2].toUpperCase();
+  m = s.match(/^(\d{1,2})\s*([md])$/);
+  if (m && +m[1] >= 1 && +m[1] <= 12) return (((+m[1] - 1 + 7) % 12) + 1) + (m[2] === 'm' ? 'A' : 'B');
+  m = s.match(/^([a-g])([#b]?)\s*(.*)$/);
+  if (!m) return '';
+  const note = m[1] + m[2];
+  const rest = m[3].trim();
+  const minor = /^(m|min|minor|moll|-)$/.test(rest);
+  const major = rest === '' || /^(maj|major|dur)$/.test(rest);
+  if (minor && CAM_MIN[note]) return CAM_MIN[note] + 'A';
+  if (major && CAM_MAJ[note]) return CAM_MAJ[note] + 'B';
+  return '';
+}
+function camCompatible(a, b) {
+  const pa = a && a.match(/^(\d+)([AB])$/), pb = b && b.match(/^(\d+)([AB])$/);
+  if (!pa || !pb) return false;
+  const na = +pa[1], nb = +pb[1];
+  if (pa[2] === pb[2]) return na === nb || Math.abs(na - nb) === 1 || Math.abs(na - nb) === 11;
+  return na === nb;
+}
+const dec = v => LANG === 'en' ? String(v) : String(v).replace('.', ',');
+const parseBpm = v => { const n = parseFloat(String(v || '').replace(',', '.')); return n > 40 && n < 250 ? n : 0; };
+function riddimMix(rid) {
+  const user = U.rk[rid] || {};
+  const own = (D.tByRiddim.get(rid) || []).map(t => LIB.byTune.get(t.id)).filter(Boolean);
+  const bpms = own.map(e => parseBpm(e.b)).filter(Boolean).sort((a, b) => a - b);
+  const keys = own.map(e => camelot(e.k)).filter(Boolean);
+  const kc = {};
+  keys.forEach(k => { kc[k] = (kc[k] || 0) + 1; });
+  const libKey = Object.keys(kc).sort((a, b) => kc[b] - kc[a])[0] || '';
+  const libBpm = bpms.length ? Math.round(bpms[Math.floor(bpms.length / 2)] * 10) / 10 : 0;
+  const r = D.rById.get(rid) || {};
+  const conf = keyConf(r);
+  // una tonalità discordante tra i brani si mostra, ma non vale come dato (né per i riddim compatibili)
+  const onBpm = r.aBpm || 0, onKey = conf && conf !== 'bassa' ? r.aKey : '';
+  const me = measured(rid);
+  const bpm = parseBpm(user.b) || libBpm || onBpm || me.bpm, key = camelot(user.k) || libKey || onKey || me.key;
+  const src = { bpm: parseBpm(user.b) ? 'user' : libBpm ? 'lib' : onBpm ? 'on' : me.bpm ? 'me' : '', key: camelot(user.k) ? 'user' : libKey ? 'lib' : onKey ? 'on' : me.key ? 'me' : '' };
+  // tonalità abbastanza sicura per proporre mix: scritta da te, letta dai tuoi file o concorde su più brani.
+  // Misurata su un solo brano coincide con le altre incisioni meno di una volta su due: si mostra, non si usa.
+  const keyOk = !!key && (src.key === 'me' ? me.same >= 2 : src.key !== 'on' || conf === 'alta');
+  return { bpm, key, keyOk, libBpm, libKey, onBpm, onKey, me, kc: conf, r, src, n: own.length, user };
+}
+// Stima per un brano mai misurato: il tempo degli altri brani dello stesso riddim usciti entro due anni, se almeno sei su dieci
+// concordano. Tra incisioni lontane il tempo cambia (uno ska a 155 BPM rifatto a 80 vent'anni dopo): lì non si stima nulla.
+// I valori scritti da te per il riddim o letti dai tuoi file hanno la precedenza.
+function estimate(t) {
+  if (!estimate.memo) { estimate.memo = new Map(); setTimeout(() => { estimate.memo = null; }, 0); }
+  if (!estimate.memo.has(t.riddim)) estimate.memo.set(t.riddim, { m: riddimMix(t.riddim), v: (D.tByRiddim.get(t.riddim) || []).filter(x => x.bpm && x.year && !(x.flags & 8)) });
+  const { m, v } = estimate.memo.get(t.riddim);
+  const own = m.src.bpm === 'user' || m.src.bpm === 'lib';
+  let bpm = own ? m.bpm : 0;
+  if (!own && t.year) {
+    const b = v.filter(x => x !== t && Math.abs(x.year - t.year) <= 2).map(x => x.bpm);
+    let top = 0;
+    for (const c of b) { const n = b.filter(x => Math.abs(x / c - 1) <= 0.05).length; if (n > top) { top = n; bpm = c; } }
+    if (top < 0.6 * b.length) bpm = 0;
+  }
+  if (!bpm) return '';
+  return `≈ ${Math.round(bpm)} BPM${m.key ? ' · ' + keyShow(m) : ''}`;
+}
+// BPM e tonalità del riddim dalle misure fatte ascoltando le anteprime
+function measured(rid) {
+  const v = (D.tByRiddim.get(rid) || []).map(t => U.an[t.id]).filter(Array.isArray);
+  if (!v.length) return { n: 0, bpm: 0, key: '', same: 0 };
+  const b = v.map(x => parseBpm(x[0])).filter(Boolean).sort((x, y) => x - y), c = {};
+  v.forEach(x => { if (camelot(x[1])) c[x[1]] = (c[x[1]] || 0) + 1 + (x[3] || 0) / 10; });
+  const key = Object.keys(c).sort((x, y) => c[y] - c[x])[0] || '';
+  return { n: v.length, bpm: b.length ? b[Math.floor((b.length - 1) / 2)] : 0, key, same: v.filter(x => x[1] === key).length };
+}
+// nota sotto BPM e tonalità della scheda; con «u» (valori appena scritti) dice anche se sono stati capiti
+function mixNote(mix, u) {
+  let warn = '';
+  if (u) {
+    const bad = [u.b && !parseBpm(u.b) ? quot(esc(u.b)) + L(' non è un BPM valido (scrivi un numero tra 40 e 250)', ' is not a valid BPM (enter a number between 40 and 250)') : '', u.k && !camelot(u.k) ? quot(esc(u.k)) + L(' non è una tonalità che riconosco (es. Am, F#m, 8A)', ' is not a key I recognise (e.g. Am, F#m, 8A)') : ''].filter(Boolean);
+    warn = bad.length ? `<b>${bad.join('; ')}.</b> ` : L('Salvato. ', 'Saved. ');
+  }
+  return warn + (mix.key && mix.src.key !== 'on' ? `Camelot <b>${esc(mix.key)}</b>. ` : '')
+    + (mix.n ? `${L('Dai tuoi file', 'From your files')}: ${plur(mix.n, 'brano', 'brani')}${mix.libBpm ? `, ${dec(mix.libBpm)} BPM` : ''}${mix.libKey ? `, ${esc(mix.libKey)}` : ''}. ` : '')
+    + onlineNote(mix)
+    + (mix.me.n && (mix.src.bpm === 'me' || mix.src.key === 'me') ? `${L("Misurato durante l'ascolto di", 'Measured while playing')} ${plur(mix.me.n, 'brano', 'brani')}: ${[mix.me.bpm ? dec(mix.me.bpm) + ' BPM' : '', mix.me.key ? L('tonalità ', 'key ') + esc(mix.me.key) + (mix.me.same > 1 ? '' : L(', da verificare a orecchio', ', check it by ear')) : ''].filter(Boolean).join('; ')}.` : '')
+    + (!mix.n && !mix.onBpm && !mix.onKey && !mix.me.n ? L('BPM e tonalità valgono per tutti i brani del riddim: ascolta un\'anteprima per farli misurare, collega la libreria o scrivili tu.', 'BPM and key apply to every tune on the riddim: play a preview to have them measured, connect your library or type them in.') : L(' Se li conosci, scrivili qui: il tuo valore ha la precedenza.', ' If you know them, type them here: your value takes priority.'));
+}
+// affidabilità della tonalità calcolata sull'insieme dei brani (tools/verify_links.py la tara dividendo i brani a metà)
+function keyConf(r) {
+  if (!r || !r.aKey) return '';
+  return { 3: 'alta', 2: 'media', 1: 'bassa' }[r.aLev] || (r.aKn === 1 ? 'una' : 'bassa');
+}
+// testo sull'origine di BPM e tonalità ricavati dall'archivio AcousticBrainz
+function onlineNote(m) {
+  const r = m.r;
+  if (!r || (!r.aBpm && !r.aKey)) return '';
+  const bpmTxt = r.aBpm ? `${dec(r.aBpm)} BPM${r.aN > 1 && r.aBa < 0.6 ? L(' (i brani hanno tempi diversi)', ' (tempos vary between tunes)') : ''}` : '';
+  const alt = r.aKey2 ? ` ${L('oppure', 'or')} ${esc(r.aKey2)}` : '';
+  const keyTxt = !r.aKey ? '' : {
+    alta: L(`tonalità <b>${esc(r.aKey)}</b>, affidabile`, `key <b>${esc(r.aKey)}</b>, reliable`),
+    media: L(`tonalità probabile ${esc(r.aKey)}${alt}, verificala a orecchio`, `likely key ${esc(r.aKey)}${alt}, check it by ear`),
+    bassa: L(`tonalità incerta (${esc(r.aKey)}${alt}): non è usata`, `uncertain key (${esc(r.aKey)}${alt}): not used`),
+    una: L(`tonalità ${esc(r.aKey)}, da verificare a orecchio`, `key ${esc(r.aKey)}, check it by ear`)
+  }[m.kc];
+  // tutti i BPM del riddim vengono da GetSongBPM e nessun altro brano li conferma
+  const ts = (D.tByRiddim.get(r.id) || []).filter(t => t.bpm);
+  if (ts.length && ts.every(t => t.flags & 8)) return `${L('Da GetSongBPM, senza riscontro su altri brani', 'From GetSongBPM, not confirmed by other tunes')}: ${[bpmTxt, keyTxt].filter(Boolean).join('; ')}. ${L('Verifica il tempo a orecchio.', 'Check the tempo by ear.')}`;
+  return `${L("Dall'analisi audio di", 'From the audio analysis of')} ${r.aN === 1 ? L('un solo brano', 'a single tune') : plur(r.aN, 'brano', 'brani')}: ${[bpmTxt, keyTxt].filter(Boolean).join('; ')}.`;
+}
+
+/* ---------- vista: linea del tempo ---------- */
+const F = Object.assign({ q: '', where: 'all', from: '', to: '', scene: '', min: 1, sort: 'tunes', styles: [], fam: false, unnamed: false, own: false, fav: false, bmin: '', bmax: '', key: '', kmode: 'compat', kall: false },
+  store.get('filters', {}));
+function readFilters() {
+  F.q = $('#f-q').value; F.where = $('#f-where').value;
+  F.from = $('#f-from').value; F.to = $('#f-to').value;
+  F.scene = $('#f-scene').value; F.min = +$('#f-min').value; F.sort = $('#f-sort').value;
+  F.fam = $('#f-fam').checked; F.unnamed = $('#f-unnamed').checked; F.own = $('#f-own').checked;
+  F.bmin = $('#f-bmin').value; F.bmax = $('#f-bmax').value; F.key = $('#f-key').value; F.kmode = $('#f-kmode').value; F.kall = $('#f-kall').checked;
+  store.set('filters', F);
+}
+function writeFilters() {
+  $('#f-q').value = F.q; $('#f-where').value = F.where; $('#f-from').value = F.from; $('#f-to').value = F.to;
+  $('#f-scene').value = F.scene; $('#f-min').value = String(F.min); $('#f-sort').value = F.sort;
+  $('#f-fam').checked = F.fam; $('#f-unnamed').checked = F.unnamed; $('#f-own').checked = F.own;
+  $('#f-bmin').value = F.bmin; $('#f-bmax').value = F.bmax; $('#f-key').value = F.key; $('#f-kmode').value = F.kmode; $('#f-kall').checked = F.kall;
+  $$('#f-styles .chip').forEach(b => b.setAttribute('aria-pressed', b.dataset.s === '_fav' ? String(F.fav) : String(F.styles.includes(b.dataset.s))));
+}
+
+// filtro per BPM e tonalità: uno stesso riddim deve soddisfarli entrambi; chi non ha il dato resta fuori
+function mixFilter() {
+  let lo = parseBpm(F.bmin), hi = parseBpm(F.bmax);
+  if (lo && hi && lo > hi) [lo, hi] = [hi, lo];
+  if (!lo && !hi && !F.key) return null;
+  return id => {
+    const r = D.rById.get(id);
+    if (!r || !(U.rk[id] || r.aBpm || r.aKey || LIB.ownByRiddim.get(id) || S.meas.has(id))) return false;
+    const m = riddimMix(id);
+    if ((lo || hi) && (!m.bpm || (lo && m.bpm < lo) || (hi && m.bpm > hi))) return false;
+    return !F.key || !!m.key && (m.keyOk || F.kall) && (F.kmode === 'exact' ? m.key === F.key : camCompatible(F.key, m.key));
+  };
+}
+function matches(ignoreYears) {
+  const mixOk = mixFilter();
+  // una ricerca fatta solo di simboli («@») si confronta così com'è, senza normalizzarla
+  const raw = String(F.q || '').trim().toLowerCase();
+  const q = norm(F.q) || (raw ? '\u0000' + raw : '');
+  const ws = q.startsWith('\u0000') ? [] : qWords(q);
+  let from = +F.from || 0, to = +F.to || 0;
+  if (from && to && from > to) [from, to] = [to, from];
+  let hits = null;
+  if (q && F.where === 'all' && ws.length) {
+    hits = new Map();
+    for (const t of D.T) {
+      const own = t.tn + ' ' + t.an;
+      // il brano conta se tutte le parole stanno in titolo, artisti e nome del riddim, e almeno una nel brano stesso
+      if (own.includes(q) || hasAll(ws, own) || (ws.some(w => own.includes(w)) && hasAll(ws, own + ' ' + (D.rById.get(t.riddim) || {}).n)))
+        hits.set(t.riddim, (hits.get(t.riddim) || 0) + 1);
+    }
+  }
+  const out = [];
+  for (const r of D.R) {
+    if (!F.unnamed && r.unnamed) continue;
+    if (F.fam && r.versionOf) continue;
+    if (!ignoreYears) {
+      if (from && (!r.year || r.year < from)) continue;
+      if (to && (!r.year || r.year > to)) continue;
+    }
+    if (F.styles.length && !F.styles.includes(r.style)) continue;
+    if (F.scene && r.scene !== F.scene) continue;
+    if ((F.fam ? r.familyTunes : r.tunes) < F.min) continue;
+    const members = F.fam ? (D.family.get(r.id) || [r.id]) : [r.id];
+    if (F.fav && !members.some(m => U.fav.has(m))) continue;
+    if (mixOk && !members.some(mixOk)) continue;
+    if (F.own && !members.some(m => LIB.ownByRiddim.get(m))) continue;
+    let nameHit = 0, th = 0;
+    if (q) {
+      for (const m of members) {
+        const rm = D.rById.get(m);
+        if (ws.length ? rm.n.includes(q) || hasAll(ws, rm.n) : rm.name.toLowerCase().includes(raw)) nameHit = Math.max(nameHit, rm.nn === q || rm.name.toLowerCase() === raw ? 2 : 1);
+        if (hits) th += hits.get(m) || 0;
+      }
+      if (!nameHit && !th) continue;
+    }
+    r._name = nameHit; r._hit = th;
+    out.push(r);
+  }
+  return out;
+}
+
+function renderTimeline() {
+  const list = matches(true);
+  const by = new Map();
+  let minY = 9999, maxY = 0;
+  for (const r of D.R) if (r.year) { minY = Math.min(minY, r.year); maxY = Math.max(maxY, r.year); }
+  for (const r of list) {
+    if (!r.year) continue;
+    if (!by.has(r.year)) by.set(r.year, {});
+    const o = by.get(r.year);
+    o[r.style] = (o[r.style] || 0) + 1;
+  }
+  let max = 1;
+  by.forEach(o => { max = Math.max(max, Object.values(o).reduce((a, b) => a + b, 0)); });
+  const order = Object.keys(D.meta.styles);
+  let from = +F.from || 0, to = +F.to || 0;
+  if (from && to && from > to) [from, to] = [to, from];
+  const cols = [];
+  for (let y = minY; y <= maxY; y++) {
+    const o = by.get(y) || {};
+    const tot = Object.values(o).reduce((a, b) => a + b, 0);
+    const segs = order.filter(s => o[s]).map(s => `<i style="height:${(o[s] / max * 100).toFixed(2)}%;background:var(--s-${s})"></i>`).join('');
+    const sel = from && to && y >= from && y <= to ? ' sel' : '';
+    const tip = `${y}: ${plur(tot, 'riddim', 'riddim')}` + (tot ? ': ' + order.filter(s => o[s]).map(s => `${styleName(s)} ${o[s]}`).join(', ') : '');
+    cols.push(`<button type="button" class="${sel}" data-y="${y}" tabindex="-1" aria-pressed="${!!sel}" title="${esc(tip)}" aria-label="${esc(tip)}">${segs}</button>`);
+  }
+  $('#tl').innerHTML = cols.join('');
+  const span = maxY - minY + 1;
+  const ax = [];
+  for (let y = Math.ceil(minY / 10) * 10; y <= maxY; y += 10) ax.push(`<span style="left:${((y - minY + 0.5) / span * 100).toFixed(2)}%">${y}</span>`);
+  $('#tl-axis').innerHTML = ax.join('');
+  const n = list.filter(r => r.year).length;
+  $('#tl-sub').textContent = `${plur(n, 'riddim', 'riddim')} ${L('con anno nella selezione · tocca un anno per filtrare', 'with a year in this selection · pick a year to filter')}`;
+}
+
+function renderLegend() {
+  const counts = {};
+  for (const r of D.R) counts[r.style] = (counts[r.style] || 0) + 1;
+  $('#legend').innerHTML = Object.keys(D.meta.styles).filter(s => counts[s]).map(s => `<span>${dot(s)}${esc(styleName(s))}</span>`).join('');
+  $('#f-styles').innerHTML = Object.keys(D.meta.styles).filter(s => counts[s]).map(s =>
+    `<button type="button" class="chip" data-s="${s}" aria-pressed="false">${dot(s)}${esc(styleName(s))} <span class="m">${fmt(counts[s])}</span></button>`).join('')
+    + `<button type="button" class="chip" data-s="_fav" aria-pressed="false">★︎ ${L('Preferiti', 'Favourites')}</button>`;
+  const sc = {};
+  for (const r of D.R) sc[r.scene] = (sc[r.scene] || 0) + 1;
+  $('#f-scene').innerHTML = `<option value="">${L('Tutte', 'All')}</option>` + Object.keys(D.meta.scenes).filter(s => sc[s]).map(s => `<option value="${s}">${esc(sceneName(s))} (${fmt(sc[s])})</option>`).join('');
+}
+
+/* ---------- vista: elenco riddim ---------- */
+// ascolti ListenBrainz del riddim, o della famiglia quando l'elenco raggruppa le versioni
+const listens = r => F.fam ? (D.family.get(r.id) || [r.id]).reduce((a, m) => a + ((D.rById.get(m) || {}).pop || 0), 0) : (r.pop || 0);
+function sortList(list) {
+  const q = norm(F.q);
+  const cnt = r => F.fam ? r.familyTunes : r.tunes;
+  const bpmOf = new Map(F.sort === 'bpm' ? list.map(r => [r, riddimMix(r.id).bpm]) : []);
+  const by = {
+    tunes: (a, b) => cnt(b) - cnt(a) || a.name.localeCompare(b.name),
+    pop: (a, b) => listens(b) - listens(a) || cnt(b) - cnt(a),
+    year: (a, b) => (a.year || 9999) - (b.year || 9999) || cnt(b) - cnt(a),
+    '-year': (a, b) => (b.year || 0) - (a.year || 0) || cnt(b) - cnt(a),
+    name: (a, b) => a.name.localeCompare(b.name, LANG),
+    bpm: (a, b) => (bpmOf.get(a) || 999) - (bpmOf.get(b) || 999) || cnt(b) - cnt(a)
+  }[F.sort] || ((a, b) => cnt(b) - cnt(a));
+  list.sort(q ? (a, b) => (b._name - a._name) || (F.sort === 'tunes' ? b._hit - a._hit : 0) || by(a, b) : by);
+  return list;
+}
+function renderList(keepPage) {
+  if (!keepPage) S.page = 150;
+  S.list = sortList(matches(false));
+  const list = S.list;
+  const tot = list.reduce((a, r) => a + (F.fam ? r.familyTunes : r.tunes), 0);
+  const oneYear = F.from && F.from === F.to;
+  $('#r-count').innerHTML = (F.q ? `${plur(list.length, 'riddim trovato', 'riddim trovati')} ${L('per', 'for')} ${quot(esc(F.q))} · ${plur(tot, 'brano', 'brani')} ${L('in tutto su questi riddim', 'in all on these riddims')}` : `${plur(list.length, 'riddim', 'riddim')} · ${plur(tot, 'brano', 'brani')}`)
+    + (oneYear ? ` <button type="button" class="yearchip" data-clearyear aria-label="${L('Togli il filtro anno', 'Remove the year filter')} ${esc(F.from)}">${L('Anno', 'Year')} ${esc(F.from)} ×</button>` : '');
+  if (mixFilter()) $('#r-count').innerHTML += `<br><span class="m">${L('Solo i riddim con ', 'Only riddims with known ')}${[F.bmin || F.bmax ? 'BPM' : '', F.key ? L('tonalità', 'key') + (F.kall ? '' : L(' affidabile', ' (reliable keys only)')) : ''].filter(Boolean).join(L(' e ', ' and '))}${L(F.key && (F.bmin || F.bmax) ? ' noti' : F.key ? ' nota' : ' noto', '')}</span>`;
+  const qn = norm(F.q);
+  const ppl = qn.length >= 3 ? [...D.P.values()].filter(p => p.nt + p.np > 0 && p.n.includes(qn))
+    .sort((a, b) => ((b.n === qn) - (a.n === qn)) || (b.nt + b.np) - (a.nt + a.np)).slice(0, 4) : [];
+  $('#r-people').innerHTML = ppl.length ? L('Vai alla scheda di: ', 'Go to: ') + ppl.map(p => `<a href="#artista-${p.id}">${esc(p.name)}</a> <span class="m">(${fmt(p.nt + p.np)})</span>`).join(' · ') : '';
+  const items = list.slice(0, S.page).map(r => {
+    const own = F.fam ? (D.family.get(r.id) || []).reduce((a, m) => a + (LIB.ownByRiddim.get(m) || 0), 0) : (LIB.ownByRiddim.get(r.id) || 0);
+    const prods = r.producers.slice(0, 2).map(p => (D.P.get(p) || {}).name).filter(Boolean).join(', ');
+    const alt = r.alt && r.alt.length ? ` <span class="m">(${esc(r.alt.slice(0, 2).join(', '))})</span>` : '';
+    const hit = r._hit ? ` <span class="own nw">· ${plur(r._hit, 'brano trovato', 'brani trovati')}</span>` : '';
+    const fam = F.fam && r.familyVersions ? ` <span class="nw">· ${plur(r.familyVersions, 'versione', 'versioni')}</span>` : '';
+    const pop = F.sort === 'pop' && listens(r) ? ` <span class="nw">· ${plur(listens(r), 'ascolto', 'ascolti')}</span>` : '';
+    const m = U.rk[r.id] || r.aBpm || r.aKey || LIB.ownByRiddim.get(r.id) || S.meas.has(r.id) ? riddimMix(r.id) : null;
+    const mx = m && (m.bpm || m.key) ? ` <span class="nw">· ${[m.bpm ? Math.round(m.bpm) + ' BPM' : '', m.key ? keyShow(m) : ''].filter(Boolean).join(' · ')}</span>` : '';
+    return `<li><a href="#riddim-${r.id}" data-id="${r.id}" aria-current="${r.id === S.curR}">
+      ${disc(r.style)}<span><b>${esc(r.name)}</b>${alt} <span class="m nw">· ${r.year ? (r.yearEst ? 'c. ' : '') + r.year : noYear()}${U.fav.has(r.id) ? ' · ★︎' : ''}</span><br>
+      <span class="m"><span class="nw">${esc(styleName(r.style))}</span>${prods ? ' · ' + esc(prods) : ''}${mx}${fam}${pop}${hit}</span></span>
+      <span class="n">${fmt(F.fam ? r.familyTunes : r.tunes)}${own ? `<br><span class="m own">${own} ${inLib()}</span>` : ''}</span></a></li>`;
+  }).join('');
+  $('#r-list').innerHTML = items || `<li class="empty">${L('Nessun riddim con questi filtri.', 'No riddims match these filters.')}</li>`;
+  $('#r-more').hidden = list.length <= S.page;
+  $('#r-more').textContent = L(`Mostra altri (${fmt(list.length - S.page)} restanti)`, `Show more (${fmt(list.length - S.page)} left)`);
+}
+function refresh() { readFilters(); renderTimeline(); renderList(); markToggle(); }
+
+/* schermi stretti: filtri secondari a scomparsa, elenco sempre raggiungibile */
+const narrow = () => matchMedia('(max-width:600px)').matches;
+const stacked = () => matchMedia('(max-width:900px)').matches;
+function activeFilters() {
+  return [F.where !== 'all', F.from || F.to, F.scene, F.min > 1, F.sort !== 'tunes', F.styles.length, F.fav, F.fam, F.unnamed, F.own, F.bmin || F.bmax, F.key].filter(Boolean).length;
+}
+function markToggle() {
+  const n = activeFilters();
+  $('#f-toggle').textContent = L('Filtri', 'Filters') + (n ? ` · ${L(n === 1 ? '1 attivo' : n + ' attivi', n + ' active')}` : '');
+}
+// sul telefono la scheda di un riddim copre l'elenco: quando cambi la ricerca torna ai risultati
+function toList() {
+  if (!stacked() || S.curR == null) return;
+  history.pushState(null, '', '#');
+  S.curR = null; openRiddim(null);
+}
+function scrollToEl(el, smooth) {
+  const hdr = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--hdr')) || 90;
+  scrollTo({ top: el.getBoundingClientRect().top + scrollY - hdr - 8, behavior: smooth ? 'smooth' : 'auto' });
+}
+
+/* ---------- vista: scheda riddim ---------- */
+const decadeName = d => L(d < 2000 ? `Anni ’${String(d).slice(2)}` : `Anni ${d}`, d + 's');
+function welcome() {
+  const decs = {};
+  for (const r of D.R) {
+    if (!r.year || r.unnamed) continue;
+    const d = Math.floor(r.year / 10) * 10;
+    (decs[d] = decs[d] || []).push(r);
+  }
+  const blocks = Object.keys(decs).sort().map(d => {
+    const top = decs[d].sort((a, b) => b.familyTunes - a.familyTunes).filter(r => !r.versionOf).slice(0, 6);
+    return `<div><h3>${decadeName(+d)}</h3><ol class="rlist">${top.map(r => `<li><a href="#riddim-${r.id}">${disc(r.style)}<span><b>${esc(r.name)}</b> <span class="m">· ${r.year}</span><br><span class="m">${esc(styleName(r.style))}</span></span><span class="n">${fmt(r.familyTunes)}</span></a></li>`).join('')}</ol></div>`;
+  }).join('');
+  return `<div class="welcome"><img src="img/leone.webp" width="900" height="872" alt=""><div><h2>${L('I riddim madre più incisi, decennio per decennio', 'The most recorded original riddims, decade by decade')}</h2>
+    <p class="sub">${L("Il numero comprende le versioni (relick) della stessa famiglia. Scegli un riddim dall'elenco o dalla linea del tempo.", 'The number includes the versions (relicks) in the same family. Pick a riddim from the list or the timeline.')}</p></div></div>
+    <dl class="facts" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr))">
+      <div><dt>${L('Riddim', 'Riddims')}</dt><dd class="big">${fmt(D.R.length)}</dd><dd class="m">${L(`di cui ${fmt(D.R.filter(r => r.unnamed).length)} senza nome, nascosti nell'elenco`, `${fmt(D.R.filter(r => r.unnamed).length)} are unnamed and hidden from the list`)}</dd></div>
+      <div><dt>${L('Brani', 'Tunes')}</dt><dd class="big">${fmt(D.T.length)}</dd></div>
+      <div><dt>${L('Artisti e produttori', 'Artists and producers')}</dt><dd class="big">${fmt(D.P.size)}</dd></div>
+      <div><dt>${L('Anni coperti', 'Years covered')}</dt><dd class="big">${Math.min(...D.R.filter(r => r.year).map(r => r.year))}–${Math.max(...D.R.map(r => r.year))}</dd></div>
+    </dl>
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:8px 24px">${blocks}</div>`;
+}
+
+const setLabel = on => on ? L('Togli dal set', 'Remove from set') : L('Aggiungi al set', 'Add to set');
+function tuneRow(t, opts = {}) {
+  const e = LIB.byTune.get(t.id);
+  const lab = (D.L.get(t.label) || {}).name || '';
+  const inSet = curSet().items.includes(t.id);
+  const flags = (t.flags & 1 ? `<span class="flag o">${L('originale', 'original')}</span>` : '') + (t.flags & 2 ? `<span class="flag d">${L('dub / strumentale', 'dub / instrumental')}</span>` : '') + (e ? `<span class="flag l">${inLib()}</span>` : '') + linkFlag(t);
+  const artists = t.artists.map(a => `<a href="#artista-${a}">${esc((D.P.get(a) || {}).name || '?')}</a>`).join(' & ');
+  const an = U.an[t.id];
+  const base = (e && parseBpm(e.b)) || t.bpm || t.key || an ? '' : estimate(t);
+  // BPM di GetSongBPM senza riscontro sugli altri brani: se c'è la misura fatta all'ascolto vale quella
+  const tb = t.flags & 8 && an ? 0 : t.bpm, tbHint = t.flags & 8 ? ` title="${L('Da GetSongBPM, senza riscontro sugli altri brani del riddim: verificalo a orecchio', 'From GetSongBPM, not confirmed by the other tunes on the riddim: check it by ear')}"` : '';
+  const mv = opts.fixing ? `<br><button type="button" class="link" data-fix="${t.id}">${L('Sposta su un altro riddim', 'Move to another riddim')}</button>` : '';
+  const onR = opts.showRiddim ? `<br><span class="m">${L('su', 'on')} <a href="#riddim-${t.riddim}">${esc((D.rById.get(t.riddim) || {}).name || '')}</a></span>` : '';
+  const q = names(t.artists) + ' ' + t.title;
+  return `<tr data-t="${t.id}" class="${opts.hit && opts.hit(t) ? 'hit' : ''}">
+    <td class="y">${t.year || '—'}</td>
+    <td><b>${esc(t.title)}</b>${flags}<br>${artists || `<span class="m">${unkArtist()}</span>`}${onR}${mv}</td>
+    <td class="lab">${esc(lab)}${e && parseBpm(e.b) ? `${lab ? '<br>' : ''}<span class="m">${dec(Math.round(parseBpm(e.b) * 10) / 10)} BPM${e.k ? ' · ' + esc(camelot(e.k) || e.k) : ''}</span>` : tb || t.key ? `${lab ? '<br>' : ''}<span class="m"${tbHint}>${[tb ? dec(tb) + ' BPM' + (t.flags & 8 ? '?' : '') : '', esc(t.key || '')].filter(Boolean).join(' · ')}</span>` : an ? `${lab ? '<br>' : ''}<span class="m" title="${L('Misurato durante l\'ascolto', 'Measured while playing')}">≈ ${[an[0] ? Math.round(an[0]) + ' BPM' : '', an[1] ? esc(an[1]) + '?' : ''].filter(Boolean).join(' · ')}</span>` : base ? `${lab ? '<br>' : ''}<span class="m" title="${L('Stima dagli altri brani di questo riddim usciti negli stessi anni', 'Estimated from the other tunes on this riddim released in the same years')}">${L('stima', 'est.')} ${base}</span>` : ''}${t.pop ? `${lab || (e && parseBpm(e.b)) || t.bpm || t.key || an || base ? '<br>' : ''}<span class="m nw">${plur(t.pop, 'ascolto', 'ascolti')}</span>` : ''}</td>
+    <td class="act"><button type="button" class="ib" data-play="${t.id}" aria-label="${L('Ascolta', 'Play')} ${esc(t.title)}">${icon('play')}</button>
+      <button type="button" class="ib${inSet ? ' on' : ''}" data-add="${t.id}" aria-pressed="${inSet}" aria-label="${setLabel(inSet)}">${inSet ? '✓' : '+'}</button>
+      <a class="ib" href="${yt(q)}" target="_blank" rel="noopener" aria-label="${L('Cerca su YouTube', 'Search on YouTube')}: ${esc(t.title)}">YT</a></td></tr>`;
+}
+
+// esito della verifica dell'attribuzione, accanto al titolo
+function linkFlag(t) {
+  if (U.tfix[t.id]) return `<button type="button" class="flag v" data-fix="${t.id}">${L('spostato da te', 'moved by you')}</button>`;
+  const v = D.links.get(t.id);
+  return !v ? '' : `<button type="button" class="flag ${v.st === 'f' ? 'v' : 'q'}" data-fix="${t.id}">${v.st === 'f' ? L('riddim corretto', 'riddim corrected') : L('da verificare', 'to be checked')}</button>`;
+}
+const rName = id => esc((D.rById.get(id) || {}).name || '?');
+function linkWhy(t) {
+  const v = D.links.get(t.id), here = `<b>${rName(t.r0)}</b>`;
+  if (U.tfix[t.id]) return L(`L'hai spostato tu: nell'archivio è su ${here}.`, `You moved it: in the archive it is on ${here}.`);
+  if (!v) return L(`Nell'archivio è su ${here}.`, `In the archive it is on ${here}.`) + (t.flags & 4 ? L(' Un disco o l\'analisi audio lo confermano.', ' A record or the audio analysis confirms it.') : '');
+  const there = `<b>${rName(v.alt)}</b>`, disc = v.disc ? L(`il disco «${esc(v.disc)}» lo riporta`, `the record “${esc(v.disc)}” lists it`) : '';
+  if (v.st === 'f') return L(`La fonte lo dava su ${there}, ma ${v.why === 'm' ? 'una verifica a mano lo assegna' : disc} su ${here}${v.why === 'da' ? ', e l\'analisi audio concorda' : ''}.`,
+    `The source had it on ${there}, but ${v.why === 'm' ? 'a manual check puts it' : disc} on ${here}${v.why === 'da' ? ', and the audio analysis agrees' : ''}.`);
+  if (v.disc && v.alt) return L(`L'archivio lo dà su ${here}, ma ${disc} su ${there}. Le prove non bastano per spostarlo: ascoltalo e decidi tu.`, `The archive has it on ${here}, but ${disc} on ${there}. There is not enough evidence to move it: listen and decide for yourself.`);
+  return L(`Lo stesso brano, con lo stesso anno e la stessa etichetta, è schedato sia su ${here} sia su ${there}. ${v.why === 'ba' ? `L'analisi audio somiglia molto di più a ${rName(v.alt)}.` : 'Può essere un doppione, oppure un disco con due basi.'} Ascoltalo e decidi tu.`,
+    `The same tune, with the same year and label, is filed under both ${here} and ${there}. ${v.why === 'ba' ? `The audio analysis is much closer to ${rName(v.alt)}.` : 'It may be a duplicate, or a record cut on two riddims.'} Listen and decide for yourself.`);
+}
+// finestra per spostare un brano su un altro riddim
+function openFix(tid) {
+  const t = D.tById.get(tid), d = $('#fix'), v = D.links.get(tid);
+  if (!t || !d) return;
+  d.dataset.t = tid;
+  $('#fix-t').textContent = `${t.title} — ${names(t.artists) || unkArtist()}`;
+  $('#fix-w').innerHTML = linkWhy(t);
+  $('#fix-back').hidden = !U.tfix[tid];
+  $('#fix-q').value = '';
+  fixList(v && v.alt && v.alt !== t.riddim ? [D.rById.get(v.alt)].filter(Boolean) : []);
+  if (d.showModal) d.showModal(); else d.setAttribute('open', '');
+}
+function fixList(list) {
+  $('#fix-l').innerHTML = list.map(r => `<li><button type="button" class="ghost" data-to="${r.id}"><b>${esc(r.name)}</b> <span class="m">${r.year || noYear()} · ${plur(r.tunes, 'brano', 'brani')}</span></button></li>`).join('');
+}
+function fixSearch(q) {
+  q = norm(q);
+  if (q.length < 2) return [];
+  return D.R.filter(r => r.n.includes(q)).sort((a, b) => (b.nn === q) - (a.nn === q) || b.nn.startsWith(q) - a.nn.startsWith(q) || b.tunes - a.tunes).slice(0, 12);
+}
+// riepilogo delle verifiche nella scheda del riddim
+function linkSummary(ts) {
+  const ok = ts.filter(t => t.flags & 4 && !D.links.has(t.id)).length, bad = ts.filter(t => (D.links.get(t.id) || {}).st === 'd' && !U.tfix[t.id]).length;
+  const fx = ts.filter(t => (D.links.get(t.id) || {}).st === 'f').length;
+  const p = [ok ? `${plur(ok, 'brano confermato', 'brani confermati')} ${L("da un disco o dall'analisi audio", 'by a record or by the audio analysis')}` : '', fx ? `${plur(fx, 'attribuzione corretta', 'attribuzioni corrette')}` : '', bad ? `${fmt(bad)} ${L('da verificare a orecchio', 'to be checked by ear')}` : ''].filter(Boolean);
+  return p.length ? `<p class="m" id="d-links">${p.join(', ')}.</p>` : '';
+}
+
+function spark(ts) {
+  const ys = ts.map(t => t.year).filter(Boolean);
+  if (ys.length < 3) return '';
+  const a = Math.min(...ys), b = Math.max(...ys);
+  if (b - a < 2) return '';
+  const c = new Array(b - a + 1).fill(0);
+  ys.forEach(y => { c[y - a]++; });
+  const m = Math.max(...c);
+  return `<div class="spark" role="img" aria-label="${L(`Brani incisi per anno, dal ${a} al ${b}`, `Tunes recorded per year, from ${a} to ${b}`)}">${c.map((v, i) => `<i title="${a + i}: ${v}" style="height:${(v / m * 100).toFixed(1)}%"></i>`).join('')}</div><div class="spark-ax"><span>${a}</span><span>${L('brani per anno', 'tunes per year')}</span><span>${b}</span></div>`;
+}
+
+// riddim che l'archivio ha schedato due volte, con nomi diversi e gli stessi brani
+function sameText(r) {
+  const v = (D.meta.same || []).filter(x => x[0] === r.id || x[1] === r.id).map(x => [x[0] === r.id ? x[1] : x[0], x[2]]);
+  return v.length ? `<p class="alt">${L('Stessi brani anche su', 'Same tunes also on')} ${v.map(([id, n]) => `<a href="#riddim-${id}">${rName(id)}</a> <span class="nw">(${fmt(n)} ${L('in comune', 'shared')})</span>`).join(', ')}: ${L('può essere la stessa base con un altro nome, o una scheda doppia', 'it may be the same riddim under another name, or a duplicate entry')}</p>` : '';
+}
+const favLabel = on => on ? L('★︎ Nei preferiti', '★︎ In your favourites') : L('☆︎ Aggiungi ai preferiti', '☆︎ Add to favourites');
+function openRiddim(id, still) {
+  const r = D.rById.get(id);
+  const box = $('#r-detail');
+  $('#v-riddim .split').classList.toggle('show-detail', !!r);
+  if (!r) { S.curR = null; box.innerHTML = welcome(); $$('#r-list a[aria-current="true"]').forEach(a => a.setAttribute('aria-current', 'false')); return; }
+  S.curR = id;
+  $$('#r-list a').forEach(a => a.setAttribute('aria-current', String(+a.dataset.id === id)));
+  const fam = (D.family.get(r.root) || [r.id]).map(x => D.rById.get(x)).sort((a, b) => (a.year || 9999) - (b.year || 9999));
+  const rootR = D.rById.get(r.root) || r;
+  const mix = riddimMix(id);
+  const prods = r.producers.map(p => `<a href="#artista-${p}">${esc((D.P.get(p) || {}).name || '?')}</a>`).join(', ') || '—';
+  const styleOpts = Object.keys(D.meta.styles).map(s => `<option value="${s}"${s === r.style ? ' selected' : ''}>${esc(styleName(s))}</option>`).join('');
+  const confTxt = r.style !== r.styleAuto ? L('corretto da te', 'set by you') : (L(['stima incerta', 'stimato', 'stimato, affidabile'], ['uncertain estimate', 'estimated', 'estimated, reliable'])[r.conf] || L('stimato', 'estimated'));
+  const albums = (r.albums || []).map(aid => D.A.find(a => a.id === aid)).filter(Boolean);
+  const ts = D.tByRiddim.get(id) || [];
+  box.innerHTML = `
+    <button type="button" class="back" data-back>‹ ${L("Torna all'elenco", 'Back to the list')}</button>
+    <div class="dh">${bigDisc(r)}<div class="dt"><h1 tabindex="-1">${esc(r.name)}</h1>
+      ${r.alt && r.alt.length ? `<p class="alt">${L('Conosciuto anche come', 'Also known as')} ${esc(r.alt.join(', '))}</p>` : ''}
+      ${sameText(r)}
+      ${r.versionOf ? `<p class="alt">${L('Versione di', 'Version of')} <a href="#riddim-${r.versionOf}">${esc((D.rById.get(r.versionOf) || {}).name || '')}</a></p>` : ''}
+      <div class="dbtn"><button type="button" class="ghost" id="d-fav" aria-pressed="${U.fav.has(id)}">${favLabel(U.fav.has(id))}</button>
+      <button type="button" class="ghost" id="d-share">${icon('share')} ${L('Condividi', 'Share')}</button></div></div></div>
+    <dl class="facts">
+      <div><dt>${L('Anno', 'Year')}</dt><dd class="big">${r.year ? (r.yearEst ? 'c. ' : '') + r.year : noYear()}</dd></div>
+      <div><dt>${L('Brani', 'Tunes')}</dt><dd class="big">${fmt(r.tunes)}</dd></div>
+      <div class="w2"><dt>${L('Genere', 'Genre')} <span class="est">(${confTxt})</span></dt><dd><label class="stylebadge">${dot(r.style)}<select id="d-style" aria-label="${L('Correggi il genere', 'Correct the genre')}">${styleOpts}</select></label></dd></div>
+      <div><dt>${L('Scena', 'Scene')}</dt><dd>${esc(sceneName(r.scene))}</dd></div>
+      <div class="w2"><dt>${L('Produzione', 'Production')}</dt><dd>${prods}</dd></div>
+      <div><dt>${L('Anni di incisione', 'Recorded')}</dt><dd>${r.firstTune ? r.firstTune + (r.lastTune !== r.firstTune ? '–' + r.lastTune : '') : '—'}</dd></div>
+      <div><dt>${L('Dub e strumentali', 'Dubs and instrumentals')}</dt><dd>${fmt(r.dubs)}</dd></div>
+      <div><dt>${L('Ascolti online', 'Online plays')}</dt><dd>${r.pop ? `<span title="${L('Somma degli ascolti registrati da ListenBrainz per i brani del riddim', 'Total plays recorded by ListenBrainz for the tunes on this riddim')}">${fmt(r.pop)}</span>` : `<span class="m">${L('nessun dato', 'no data')}</span>`}</dd></div>
+      <div><dt>${L('Famiglia', 'Family')}</dt><dd>${fam.length > 1 ? `<span class="nw">${plur(fam.length - 1, 'versione', 'versioni')}</span> <span class="nw dim" style="display:block;font-size:15px">${plur(r.familyTunes, 'brano', 'brani')}</span>` : L('nessuna versione', 'no versions')}</dd></div>
+    </dl>
+    ${spark(ts)}
+    <div class="mix">
+      <label>BPM<input id="d-bpm" inputmode="decimal" value="${esc(mix.user.b || '')}" placeholder="${mix.libBpm || mix.onBpm ? L('es. ', 'e.g. ') + dec(mix.libBpm || mix.onBpm) : L('es. 90', 'e.g. 90')}"></label>
+      <label>${L('Tonalità', 'Key')}<input id="d-key" value="${esc(mix.user.k || '')}" placeholder="${L('es.', 'e.g.')} ${esc(mix.libKey || mix.onKey || 'Am, 8A')}"></label>
+      <p class="note">${mixNote(mix)}</p>
+    </div>
+    <div id="d-compat"></div>
+    ${fam.length > 1 ? `<h3>${L(`Famiglia di ${esc(rootR.name)}`, `The ${esc(rootR.name)} family`)}</h3><div class="fam">${fam.map(f => `<a href="#riddim-${f.id}" class="${f.id === id ? 'cur' : ''}">${esc(f.name)} <span class="m">${f.year || noYear()} · ${f.tunes}</span></a>`).join('')}</div>` : ''}
+    ${albums.length ? `<h3>${L('Compilation dedicate', 'Riddim albums')}</h3><p>${albums.map(a => `<a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.title)}</a> <span class="m">${a.year || ''}</span>`).join(' · ')}</p>` : ''}
+    <div class="actions">
+      <button type="button" id="d-playall">${icon('play')} ${L('Ascolta i brani', 'Play the tunes')}</button>
+      <button type="button" id="d-addall" class="ghost">+ ${L('Tutti nel set', 'All to the set')}</button>
+      <button type="button" id="d-m3u" class="ghost">${L('Esporta M3U8', 'Export M3U8')}</button>
+      <a class="btnlink" href="${yt(r.name + ' riddim mix')}" target="_blank" rel="noopener">${L('Mix su YouTube', 'Mixes on YouTube')}</a>
+      <a class="btnlink" href="${ridUrl(r)}" target="_blank" rel="noopener">${L('Scheda su Riddim-ID', 'Riddim-ID page')}</a>
+    </div>
+    <div class="ttools">
+      <input id="d-tq" type="search" placeholder="${L('Filtra brani o artisti', 'Filter tunes or artists')}" aria-label="${L('Filtra i brani', 'Filter the tunes')}">
+      <select id="d-tkind" aria-label="${L('Tipo di brani', 'Type of tunes')}"><option value="">${L('Tutti i brani', 'All tunes')}</option><option value="v">${L('Solo cantati', 'Vocals only')}</option><option value="d">${L('Solo dub e strumentali', 'Dubs and instrumentals only')}</option><option value="l">${L('Solo in libreria', 'In my library only')}</option><option value="q">${L('Solo da verificare', 'To be checked only')}</option></select>
+      <select id="d-tsort" aria-label="${L('Ordina i brani', 'Sort the tunes')}"><option value="year">${L('Per anno di incisione', 'By year recorded')}</option><option value="pop">${L('Più ascoltati', 'Most played')}</option><option value="artist">${L('Per artista', 'By artist')}</option><option value="title">${L('Per titolo', 'By title')}</option></select>
+      ${fam.length > 1 ? `<label class="ck"><input id="d-tfam" type="checkbox"> ${L('Tutta la famiglia', 'Whole family')}</label>` : ''}
+      <label class="ck"><input id="d-tfix" type="checkbox"${S.fixing ? ' checked' : ''}> ${L('Correggi i riddim', 'Correct riddims')}</label>
+    </div>
+    ${linkSummary(ts)}
+    <p class="count" id="d-tcount"></p>
+    <div class="tscroll"><table class="tt"><thead><tr><th>${L('Anno', 'Year')}</th><th>${L('Brano e artista', 'Tune and artist')}</th><th>${L('Etichetta', 'Label')}</th><th></th></tr></thead><tbody id="d-tbody"></tbody></table></div>`;
+  renderTunes();
+  renderCompat(id);
+  if (still) return;
+  const top = box.getBoundingClientRect().top;
+  if (window.innerWidth <= 900 || top > window.innerHeight * 0.7 || top < -box.offsetHeight + 80) box.scrollIntoView({ block: 'start' });
+}
+
+function detailTunes() {
+  const r = D.rById.get(S.curR);
+  const famBox = $('#d-tfam');
+  const ids = famBox && famBox.checked ? (D.family.get(r.root) || [r.id]) : [r.id];
+  let ts = ids.flatMap(x => D.tByRiddim.get(x) || []);
+  const q = norm(($('#d-tq') || {}).value || '');
+  const kind = ($('#d-tkind') || {}).value || '';
+  if (q) { const ws = qWords(q); ts = ts.filter(t => { const h = t.tn + ' ' + t.an; return h.includes(q) || hasAll(ws, h); }); }
+  if (kind === 'v') ts = ts.filter(t => !(t.flags & 2));
+  if (kind === 'd') ts = ts.filter(t => t.flags & 2);
+  if (kind === 'l') ts = ts.filter(t => LIB.byTune.has(t.id));
+  if (kind === 'q') ts = ts.filter(t => (D.links.get(t.id) || {}).st === 'd' && !U.tfix[t.id]);
+  const sort = ($('#d-tsort') || {}).value || 'year';
+  const cmp = {
+    year: (a, b) => ((b.flags & 1) - (a.flags & 1)) || (a.year || 9999) - (b.year || 9999) || a.title.localeCompare(b.title),
+    pop: (a, b) => (b.pop || 0) - (a.pop || 0) || ((b.flags & 1) - (a.flags & 1)) || (a.year || 9999) - (b.year || 9999),
+    artist: (a, b) => names(a.artists).localeCompare(names(b.artists)),
+    title: (a, b) => a.title.localeCompare(b.title)
+  }[sort];
+  return { ts: ts.sort(cmp), multi: ids.length > 1 };
+}
+function renderTunes() {
+  const { ts, multi } = detailTunes();
+  const gq = norm(F.q);
+  const hit = gq && F.where === 'all' ? t => t.tn.includes(gq) || t.an.includes(gq) : null;
+  const shown = ts.slice(0, 800);
+  $('#d-tbody').innerHTML = shown.map(t => tuneRow(t, { showRiddim: multi, hit, fixing: S.fixing })).join('') || `<tr><td colspan="4" class="m">${L('Nessun brano.', 'No tunes.')}</td></tr>`;
+  const own = ts.filter(t => LIB.byTune.has(t.id)).length;
+  $('#d-tcount').textContent = `${plur(ts.length, 'brano', 'brani')}${own ? ` · ${own} ${L('nella tua libreria', 'in your library')}` : ''}${ts.length > shown.length ? ` · ${L('mostrati i primi', 'showing the first')} ${shown.length}` : ''}`;
+}
+
+// riddim con BPM entro il 4% (anche a tempo doppio o dimezzato) e tonalità compatibile sulla ruota Camelot
+function compatList(id) {
+  const me = riddimMix(id);
+  const out = [];
+  if (!me.bpm && !me.keyOk) return out;
+  const style = (D.rById.get(id) || {}).style;
+  for (const r of D.R) {
+    if (r.id === id) continue;
+    const u = U.rk[r.id];
+    const hasLib = LIB.ownByRiddim.get(r.id);
+    if (!u && !hasLib && !r.aBpm && !r.aKey && !S.meas.has(r.id)) continue;
+    const o = riddimMix(r.id);
+    if (!o.bpm && !o.keyOk) continue;
+    let ok = true, score = 0, cmp = 0;
+    if (me.bpm && o.bpm) {
+      cmp++;
+      const ratio = [o.bpm, o.bpm * 2, o.bpm / 2].map(b => Math.abs(b - me.bpm) / me.bpm).sort((a, b) => a - b)[0];
+      if (ratio > 0.04) ok = false; else score += 1 - ratio * 10;
+    }
+    const keys = me.keyOk && o.keyOk;
+    if (keys) { cmp++; if (!camCompatible(me.key, o.key)) ok = false; else score += 1; }
+    if (!cmp) continue;
+    // a parità di BPM e tonalità, prima i riddim dello stesso genere
+    if (r.style === style) score += 0.3;
+    // un riddim noto solo per BPM o solo per tonalità vale meno di uno che combacia su entrambi
+    if (!(me.bpm && o.bpm) || !keys) score -= 0.5;
+    // a parità di tutto, prima i riddim più noti (ascolti online e numero di brani)
+    score += Math.min(0.4, Math.log10(1 + (r.pop || 0)) / 15) + Math.min(0.2, Math.log10(1 + r.tunes) / 10);
+    if (ok) out.push({ r, o, score });
+  }
+  return out.sort((a, b) => b.score - a.score || b.r.tunes - a.r.tunes);
+}
+// cosa vuol dire «compatibile» per questo riddim, secondo i dati che ha davvero
+function compatDesc(name, mix) {
+  const n = esc(name);
+  if (mix.bpm && mix.keyOk) return L(`Riddim con BPM entro il 4% e tonalità compatibile sulla ruota Camelot con il riddim ${n} (${Math.round(mix.bpm)} BPM · ${esc(mix.key)})`, `Riddims within 4% of the BPM and with a compatible key on the Camelot wheel for the ${n} riddim (${Math.round(mix.bpm)} BPM · ${esc(mix.key)})`);
+  if (mix.bpm) {
+    const some = mix.key || (mix.r && mix.r.aKey);
+    return L(`Riddim con BPM entro il 4% rispetto al riddim ${n} (${Math.round(mix.bpm)} BPM). La sua tonalità ${some ? 'è incerta' : 'non è nota'}, quindi il confronto è solo sul tempo: controlla la tonalità a orecchio`,
+      `Riddims within 4% of the BPM of the ${n} riddim (${Math.round(mix.bpm)} BPM). Its key is ${some ? 'uncertain' : 'unknown'}, so only the tempo is compared: check the key by ear`);
+  }
+  return L(`Riddim con tonalità compatibile con il riddim ${n} (${esc(mix.key)}); il suo BPM non è noto`, `Riddims in a key compatible with the ${n} riddim (${esc(mix.key)}); its BPM is unknown`);
+}
+const keyShow = m => m.key ? esc(m.key) + (m.keyOk ? '' : '?') : '?';
+function renderCompat(id) {
+  const box = $('#d-compat');
+  if (!box) return;
+  const out = compatList(id);
+  const r = D.rById.get(id) || {};
+  box.innerHTML = out.length ? `<h3>${L('Si mixano bene con questo riddim', 'Mixes well with this riddim')}</h3><p class="sub">${compatDesc(r.name, riddimMix(id))}. ${L('Prima quelli dello stesso genere. Contano i valori scritti da te, quelli dei tuoi file e quelli degli archivi online; il punto di domanda segna una tonalità da verificare.', 'Same genre first. Based on the values you typed in, those from your files and those from the online archives; a question mark means the key needs checking.')}</p>
+    <div class="fam">${out.slice(0, 16).map(x => `<a href="#riddim-${x.r.id}">${esc(x.r.name)} <span class="m">${x.o.bpm ? Math.round(x.o.bpm) : '?'} BPM · ${keyShow(x.o)}</span></a>`).join('')}</div>` : '';
+}
+
+/* ---------- vista: artisti ---------- */
+function renderPeople() {
+  const q = norm($('#a-q').value);
+  let list = [...D.P.values()].filter(p => p.nt || p.np || p.nr);
+  // "[Dub]" e simili sono segnaposto della fonte per le versioni senza artista: compaiono solo se cercati
+  list = q ? list.filter(p => p.n.includes(q) || hasAll(qWords(q), p.n)) : list.filter(p => !p.name.startsWith('['));
+  list.sort((a, b) => (q ? ((b.n === q) - (a.n === q)) : 0) || (b.nt + b.np) - (a.nt + a.np));
+  S.aList = list;
+  $('#a-count').textContent = list.length ? `${plur(list.length, 'persona o gruppo', 'persone e gruppi')}${list.length > 200 ? L(' · mostrati i primi 200: cerca per nome per trovare gli altri', ' · showing the first 200: search by name to find the others') : ''}` : L('Nessun artista con questo nome.', 'No artist with this name.');
+  $('#a-list').innerHTML = list.slice(0, 200).map(p => `<li><a href="#artista-${p.id}" data-id="${p.id}" aria-current="${p.id === S.curP}">
+    <span><b>${esc(p.name)}</b><br><span class="m">${p.nt ? plur(p.nt, 'brano come artista', 'brani come artista') : ''}${p.nt && (p.np || p.nr) ? ' · ' : ''}${p.np ? plur(p.np, 'brano prodotto', 'brani prodotti') : ''}${p.nr ? (p.np ? ', ' : '') + plur(p.nr, 'riddim prodotto', 'riddim prodotti') : ''}</span></span>
+    <span class="n">${fmt(p.nt + p.np)}</span></a></li>`).join('');
+}
+const REGIONS = {};
+const SUBREGION = { 'GB-ENG': ['Inghilterra', 'England'], 'GB-SCT': ['Scozia', 'Scotland'], 'GB-WLS': ['Galles', 'Wales'], 'GB-NIR': ['Irlanda del Nord', 'Northern Ireland'] };
+function countryName(cc) {
+  if (!cc) return '';
+  if (SUBREGION[cc]) return L(...SUBREGION[cc]);
+  try { return (REGIONS[LANG] = REGIONS[LANG] || new Intl.DisplayNames([loc()], { type: 'region' })).of(cc.split('-')[0].toUpperCase()) || cc; } catch (e) { return cc; }
+}
+function leanText(v) {
+  if (v >= 0.35) return L('Incide soprattutto su riddim dancehall', 'Records mostly on dancehall riddims');
+  if (v >= 0.12) return L('Più spesso su riddim dancehall', 'More often on dancehall riddims');
+  if (v <= -0.35) return L('Incide soprattutto su riddim roots e one drop', 'Records mostly on roots and one drop riddims');
+  if (v <= -0.12) return L('Più spesso su riddim roots e one drop', 'More often on roots and one drop riddims');
+  return L('Si muove tra roots e dancehall', 'Moves between roots and dancehall');
+}
+function openPerson(id, still) {
+  const p = D.P.get(id);
+  const box = $('#a-detail');
+  $('#v-artisti .split').classList.toggle('show-detail', !!p);
+  if (!p) { box.innerHTML = `<div class="empty">${L('Cerca un artista o un produttore per vedere su quali riddim ha inciso.', 'Search for an artist or a producer to see which riddims they recorded on.')}</div>`; return; }
+  S.curP = id;
+  $$('#a-list a').forEach(a => a.setAttribute('aria-current', String(+a.dataset.id === id)));
+  const ts = (D.tByArtist.get(id) || []).slice().sort((a, b) => (a.year || 9999) - (b.year || 9999));
+  const rids = new Set(ts.map(t => t.riddim));
+  const prodR = (D.rByProd.get(id) || []).map(x => D.rById.get(x)).sort((a, b) => (a.year || 9999) - (b.year || 9999));
+  const prodT = D.tByProd.get(id) || [];
+  box.innerHTML = `<button type="button" class="back" data-back>‹ ${L("Torna all'elenco", 'Back to the list')}</button>
+    <h1 tabindex="-1">${esc(p.name)}</h1>
+    <p class="sub">${[countryName(p.country), ts.length > 4 ? leanText(p.lean) + L(' (stima)', ' (estimate)') : ''].filter(Boolean).map(esc).join(' · ')}</p>
+    <dl class="facts f4">
+      <div><dt>${L('Brani incisi', 'Tunes recorded')}</dt><dd class="big">${fmt(ts.length)}</dd></div>
+      <div><dt>${L('Su riddim diversi', 'On different riddims')}</dt><dd class="big">${fmt(rids.size)}</dd></div>
+      <div><dt>${L('Brani prodotti', 'Tunes produced')}</dt><dd class="big">${fmt(prodT.length)}</dd></div>
+      <div><dt>${L('Riddim prodotti', 'Riddims produced')}</dt><dd class="big">${fmt(prodR.length)}</dd></div>
+    </dl>
+    <p><a class="btnlink" href="#classifiche-artista-${p.id}">${L(`Classifica dei riddim di ${esc(p.name)}`, `${esc(p.name)}: riddim chart`)}</a></p>
+    ${prodR.length ? `<h3>${L('Riddim prodotti', 'Riddims produced')}</h3><div class="fam">${prodR.map(r => `<a href="#riddim-${r.id}">${dot(r.style)} ${esc(r.name)} <span class="m">${r.year || noYear()} · ${r.tunes}</span></a>`).join('')}</div>` : ''}
+    ${ts.length ? `<h3>${L('Brani come artista', 'Tunes as artist')}</h3><div class="tscroll"><table class="tt"><thead><tr><th>${L('Anno', 'Year')}</th><th>${L('Brano e riddim', 'Tune and riddim')}</th><th>${L('Etichetta', 'Label')}</th><th></th></tr></thead><tbody>${ts.slice(0, 1500).map(t => tuneRow(t, { showRiddim: true })).join('')}</tbody></table></div>${ts.length > 1500 ? `<p class="m">${L('Mostrati i primi', 'Showing the first')} ${fmt(1500)} ${L('brani su', 'tunes of')} ${fmt(ts.length)}.</p>` : ''}` : ''}
+    ${!ts.length && prodT.length ? `<h3>${L('Brani prodotti', 'Tunes produced')}</h3><div class="tscroll"><table class="tt"><tbody>${prodT.slice(0, 1500).map(t => tuneRow(t, { showRiddim: true })).join('')}</tbody></table></div>` : ''}
+    <p class="m">${L("Il tasto play suona il tuo file, se è in libreria, altrimenti un'anteprima di 30 secondi; YT apre la ricerca su YouTube. Scheda completa su", 'Play starts your own file if it is in your library, otherwise a 30-second preview; YT opens a YouTube search. Full profile on')} <a href="https://riddim-id.com/artists/${p.id}" target="_blank" rel="noopener">Riddim-ID</a>.</p>`;
+  if (!still && window.innerWidth <= 900) box.scrollIntoView({ block: 'start' });
+}
+
+/* ---------- set ---------- */
+function curSet() { return U.sets.list.find(s => s.id === U.sets.cur) || U.sets.list[0]; }
+function toggleInSet(tid) {
+  const s = curSet();
+  const i = s.items.indexOf(tid);
+  if (i >= 0) s.items.splice(i, 1); else s.items.push(tid);
+  saveUser();
+  return i < 0;
+}
+// come si passa dal brano a al brano b: stesso riddim, salto di BPM, tonalità compatibile o no
+function transition(a, b) {
+  if (a.riddim === b.riddim) return { cls: 'ok', txt: L('stesso riddim', 'same riddim') };
+  const ra = D.rById.get(a.riddim) || {}, rb = D.rById.get(b.riddim) || {};
+  const ma = riddimMix(a.riddim), mb = riddimMix(b.riddim);
+  const parts = [];
+  let cls = 'ok';
+  if (ma.bpm && mb.bpm) {
+    const f = [1, 2, 0.5].sort((x, y) => Math.abs(mb.bpm * x - ma.bpm) - Math.abs(mb.bpm * y - ma.bpm))[0];
+    const pct = Math.round((mb.bpm * f - ma.bpm) / ma.bpm * 100);
+    const ap = Math.abs(pct);
+    const raw = Math.abs((mb.bpm * f - ma.bpm) / ma.bpm * 100);
+    parts.push((ap === 0 ? L('stesso BPM', 'same BPM') : `${pct > 0 ? '+' : '−'}${ap}% BPM`) + (f !== 1 ? (f === 2 ? L(' (a tempo doppio)', ' (double time)') : L(' (a tempo dimezzato)', ' (half time)')) : ''));
+    if (raw > 8) cls = 'bad'; else if (raw > 4) cls = 'warn';
+  } else parts.push(L('BPM non noto', 'BPM unknown'));
+  if (ma.key && mb.key) {
+    const ok = camCompatible(ma.key, mb.key), sure = ma.keyOk && mb.keyOk;
+    parts.push(`${keyShow(ma)} → ${keyShow(mb)}${ok ? '' : sure ? L(', tonalità lontana', ', distant key') : L(', tonalità da verificare', ', key to be checked')}`);
+    if (!ok && sure && cls === 'ok') cls = 'warn';
+  }
+  if (ra.root && ra.root === rb.root) parts.unshift(L('stessa famiglia', 'same family'));
+  if (!ma.bpm || !mb.bpm) cls = cls === 'ok' ? 'unk' : cls;
+  return { cls, txt: parts.join(' · ') };
+}
+// il brano da proporre per un riddim: prima quelli che hai in libreria, poi il più ascoltato, poi l'originale
+function setPick(rid, inSet) {
+  return (D.tByRiddim.get(rid) || []).filter(t => !inSet.has(t.id) && !(t.flags & 2))
+    .sort((a, b) => (LIB.byTune.has(b.id) - LIB.byTune.has(a.id)) || ((b.pop || 0) - (a.pop || 0)) || ((b.flags & 1) - (a.flags & 1)) || (a.year || 9999) - (b.year || 9999))[0];
+}
+function renderSet() {
+  const s = curSet();
+  const known = s.items.filter(id => D.tById.has(id));
+  if (known.length !== s.items.length) { s.items = known; saveUser(); }
+  $('#s-pick').innerHTML = U.sets.list.map(x => `<option value="${esc(x.id)}"${x.id === s.id ? ' selected' : ''}>${esc(x.name)} (${x.items.length})</option>`).join('');
+  const ts = s.items.map(id => D.tById.get(id)).filter(Boolean);
+  const rset = new Set(ts.map(t => t.riddim));
+  const own = ts.filter(t => LIB.byTune.has(t.id)).length;
+  const trs = ts.map((t, i) => i ? transition(ts[i - 1], t) : null);
+  const bpms = ts.map(t => riddimMix(t.riddim).bpm).filter(Boolean);
+  const hard = trs.filter(x => x && x.cls === 'bad').length;
+  $('#s-sum').textContent = ts.length ? [plur(ts.length, 'brano', 'brani') + L(' su ', ' on ') + plur(rset.size, 'riddim', 'riddim'),
+    bpms.length ? (Math.round(Math.min(...bpms)) === Math.round(Math.max(...bpms)) ? `${Math.round(bpms[0])} BPM` : `${L('da', 'from')} ${Math.round(Math.min(...bpms))} ${L('a', 'to')} ${Math.round(Math.max(...bpms))} BPM`) : '',
+    hard ? plur(hard, 'salto di tempo', 'salti di tempo') + L(' oltre l’8%', ' over 8%') : '',
+    own ? `${own} ${L('con file in libreria', 'with a file in your library')}` : ''].filter(Boolean).join(' · ') : L('Il set è vuoto: aggiungi brani con il tasto + dalle schede dei riddim o dalle classifiche.', 'The set is empty: add tunes with the + button from the riddim pages or the charts.');
+  $('#s-list').innerHTML = ts.map((t, i) => {
+    const r = D.rById.get(t.riddim) || {};
+    const same = (i > 0 && ts[i - 1].riddim === t.riddim) || (i < ts.length - 1 && ts[i + 1].riddim === t.riddim);
+    const mix = riddimMix(t.riddim);
+    const tr = trs[i];
+    return `<li draggable="true" data-i="${i}" class="${same ? 'same' : ''}"><div>${tr ? `<span class="tr ${tr.cls}">${esc(tr.txt)}</span><br>` : ''}<b>${esc(t.title)}</b> <span class="m">· ${esc(names(t.artists))} · ${t.year || ''}</span><br>
+      <span class="m">${dot(r.style)} <a href="#riddim-${r.id}">${esc(r.name || '')}</a>${mix.bpm ? ' · ' + Math.round(mix.bpm) + ' BPM' : ''}${mix.key ? ' · ' + esc(mix.key) : ''}${LIB.byTune.has(t.id) ? ' · <span class="own">file</span>' : ''}</span></div>
+      <div class="ctl"><button type="button" data-sp="${i}" aria-label="${L('Ascolta', 'Play')} ${esc(t.title)}">${icon('play')}</button><button type="button" data-su="${i}" aria-label="${L('Sposta su', 'Move up')}: ${esc(t.title)}">↑</button><button type="button" data-sd="${i}" aria-label="${L('Sposta giù', 'Move down')}: ${esc(t.title)}">↓</button><button type="button" data-sx="${i}" aria-label="${L('Togli dal set', 'Remove from set')}: ${esc(t.title)}">×</button></div></li>`;
+  }).join('');
+  // suggerimenti per continuare dall'ultimo brano
+  const last = ts[ts.length - 1];
+  if (!last) { $('#s-suggest').innerHTML = ''; return; }
+  const r = D.rById.get(last.riddim);
+  const inSet = new Set(s.items);
+  const same = (D.tByRiddim.get(r.id) || []).filter(t => !inSet.has(t.id) && !(t.flags & 2))
+    .sort((a, b) => (LIB.byTune.has(b.id) - LIB.byTune.has(a.id)) || ((b.pop || 0) - (a.pop || 0)) || ((b.flags & 1) - (a.flags & 1)) || Math.abs((a.year || 2100) - (last.year || r.year || 2000)) - Math.abs((b.year || 2100) - (last.year || r.year || 2000)) || a.title.localeCompare(b.title)).slice(0, 9);
+  const fam = (D.family.get(r.root) || []).filter(x => x !== r.id).map(x => D.rById.get(x)).sort((a, b) => b.tunes - a.tunes).slice(0, 6);
+  const famSet = new Set(D.family.get(r.root) || [r.id]);
+  const next = compatList(r.id).filter(x => !rset.has(x.r.id) && !famSet.has(x.r.id))
+    .map(x => ({ ...x, t: setPick(x.r.id, inSet) })).filter(x => x.t).slice(0, 9);
+  const mixMe = riddimMix(r.id);
+  $('#s-suggest').innerHTML = `<h2>${L(`Per continuare sul riddim ${esc(r.name)}`, `Stay on the ${esc(r.name)} riddim`)}</h2>
+    <p class="sub">${L('Altri brani sullo stesso riddim, per il juggling classico: stesso tempo e stessa tonalità. Prima quelli che hai in libreria, poi i più ascoltati.', 'More tunes on the same riddim, for classic juggling: same tempo, same key. Those in your library first, then the most played.')}</p>
+    <ul>${same.map(t => `<li><span><b>${esc(t.title)}</b><br><span class="m">${esc(names(t.artists))} · ${t.year || noYear()}${t.pop ? ' · ' + plur(t.pop, 'ascolto', 'ascolti') : ''}${LIB.byTune.has(t.id) ? ' · <span class="own">file</span>' : ''}</span></span><button type="button" data-sadd="${t.id}" aria-label="${setLabel(false)}: ${esc(t.title)}">+</button></li>`).join('')}</ul>
+    ${next.length ? `<h2>${L('Per cambiare riddim senza salti', 'Switch riddim smoothly')}</h2>
+    <p class="sub">${compatDesc(r.name, mixMe)}. ${L('Per ciascuno, un brano da cui partire.', 'With a tune to start from for each.')}</p>
+    <ul>${next.map(x => `<li><span><b>${esc(x.t.title)}</b><br><span class="m">${esc(names(x.t.artists))} · ${L('su', 'on')} <a href="#riddim-${x.r.id}">${esc(x.r.name)}</a> · <span class="nw">${x.o.bpm ? Math.round(x.o.bpm) + ' BPM' : 'BPM ?'}${x.o.key ? ' · ' + keyShow(x.o) : ''}</span>${LIB.byTune.has(x.t.id) ? ' · <span class="own">file</span>' : ''}</span></span><button type="button" data-sadd="${x.t.id}" aria-label="${setLabel(false)}: ${esc(x.t.title)}">+</button></li>`).join('')}</ul>` : mixMe.bpm || mixMe.keyOk ? '' : `<p class="sub">${L(`Per proporre riddim compatibili serve il BPM del riddim ${esc(r.name)}: scrivilo nella sua scheda.`, `To suggest compatible riddims I need the BPM of the ${esc(r.name)} riddim: type it on its page.`)}</p>`}
+    ${fam.length ? `<h2>${L('Versioni della stessa famiglia', 'Versions in the same family')}</h2><div class="fam">${fam.map(f => `<a href="#riddim-${f.id}">${esc(f.name)} <span class="m">${f.year || ''} · ${f.tunes}</span></a>`).join('')}</div>` : ''}`;
+}
+function setText() {
+  const s = curSet();
+  return s.items.map((id, i) => {
+    const t = D.tById.get(id);
+    if (!t) return '';
+    const r = D.rById.get(t.riddim) || {};
+    const m = riddimMix(t.riddim);
+    return `${i + 1}. ${names(t.artists) || unkArtist()} – ${t.title} (${t.year || noYear()}) · ${r.name || '?'} riddim${m.bpm ? ' · ' + Math.round(m.bpm) + ' BPM' : ''}${m.key ? ' · ' + m.key + (m.keyOk ? '' : L(' (da verificare)', ' (to be checked)')) : ''}`;
+  }).filter(Boolean).join('\n');
+}
+function m3u(tids, title) {
+  const root = (store.get('root', '') || '').trim().replace(/^["']|["']$/g, '').replace(/^file:\/\/(localhost)?/, '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const lines = ['#EXTM3U', '#PLAYLIST:' + title];
+  let n = 0;
+  for (const id of tids) {
+    const e = LIB.byTune.get(id);
+    const t = D.tById.get(id);
+    if (!e || !t) continue;
+    lines.push(`#EXTINF:-1,${names(t.artists)} - ${t.title}`, e.a || (root ? root + '/' + e.p : e.p));
+    n++;
+  }
+  return { text: lines.join('\n') + '\n', n };
+}
+async function exportM3U(tids, title) {
+  const { text, n } = m3u(tids, title);
+  if (!n) { toast(L('Nessuno di questi brani è nella tua libreria: collega la cartella musica dalla pagina Libreria.', 'None of these tunes is in your library: connect your music folder on the Library page.')); return; }
+  const skipped = tids.length - n;
+  const notes = [skipped ? L(`nella playlist ${plur(n, 'brano', 'brani')} su ${tids.length}: ${skipped === 1 ? 'manca il file di 1 brano' : `mancano i file di ${skipped} brani`}`, `${n} of ${tids.length} tunes are in the playlist: ${skipped === 1 ? 'the file of 1 tune is missing' : `the files of ${skipped} tunes are missing`}`) : '',
+    !store.get('root', '') && ![...LIB.byTune.values()].some(e => e.a) ? L('indica in Libreria il percorso della cartella sul disco, così il software DJ trova i file', 'enter the folder path on the Library page so your DJ software can find the files') : ''].filter(Boolean);
+  if (notes.length) { const t = notes.join('. '); toast(t[0].toUpperCase() + t.slice(1) + '.', 7000); }
+  const ok = await saveFile((title.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim() || 'set') + '.m3u8', text, 'application/octet-stream');
+  if (!ok) copyText(text, L('Non posso salvare il file da qui: la playlist è negli appunti, incollala in un file .m3u8.', 'I cannot save the file from here: the playlist is in the clipboard, paste it into an .m3u8 file.'));
+}
+
+/* ---------- libreria ---------- */
+const STOP = new Set(['and', 'the', 'feat', 'ft', 'featuring', 'vs', 'x', 'with', 'presents']);
+const words = s => new Set(norm(s).split(' ').filter(w => w.length > 1 && !STOP.has(w)));
+const titleKey = s => norm(String(s || '').replace(/\(.*?\)|\[.*?\]/g, ' ').replace(/\b(feat|ft|featuring)\b.*$/i, ''));
+const VERSION_RE = /\b(dub|dubwise|version|instrumental|riddim|rhythm|remix|refix|acapella|a cappella|live)\b/;
+// «sun» è nel nome «sun is shining» ma non in «sunshine»
+const wordIn = (a, b) => !!a && (' ' + b + ' ').includes(' ' + a + ' ');
+let TI = null;
+function titleIndex() {
+  if (TI) return TI;
+  TI = new Map();
+  for (const t of D.T) {
+    const k = titleKey(t.title);
+    if (!k) continue;
+    if (!TI.has(k)) TI.set(k, []);
+    TI.get(k).push(t.i);
+  }
+  return TI;
+}
+function matchTrack(artist, title, hint) {
+  const cands = titleIndex().get(titleKey(title));
+  if (!cands) return null;
+  const fa = words(artist);
+  let best = null, bs = 0;
+  for (const i of cands) {
+    const t = D.T[i];
+    const ta = words(t.an);
+    let inter = 0;
+    for (const w of ta) if (fa.has(w)) inter++;
+    // artista: tutte le parole del nome più corto devono esserci («Sizzla» in «Sizzla Kalonji»);
+    // altrimenti conta la sovrapposizione sul totale, così «Junior Reid» non diventa «Junior Kelly»
+    const lo = Math.min(ta.size, fa.size);
+    let sc = !lo ? 0 : inter === lo ? 1 : inter / (ta.size + fa.size - inter);
+    if (hint) {
+      const r = D.rById.get(t.riddim);
+      if (r && r.nn.length >= 3 && (r.nn === hint || wordIn(hint, r.n) || wordIn(r.nn, hint))) sc += 0.6;
+    }
+    // stesso titolo completo (anche ciò che sta tra parentesi): vince sull'omonimo
+    const ft = norm(title), tt = norm(t.title);
+    if (ft === tt) sc += 0.15;
+    // una versione dub o strumentale non va abbinata all'originale cantato, e viceversa
+    if (VERSION_RE.test(ft.replace(/\b(riddim|rhythm)\b.*$/, '')) !== VERSION_RE.test(tt.replace(/\b(riddim|rhythm)\b.*$/, ''))) sc -= 0.4;
+    if (sc > bs) { bs = sc; best = t; }
+  }
+  if (!fa.size && cands.length === 1 && bs >= 0.6) return best;
+  return bs >= 0.5 ? best : null;
+}
+function riddimHint(path, album) {
+  const parts = [album || '', ...path.split('/')];
+  for (const p of parts) {
+    const m = String(p).match(/(.+?)\s+(riddim|rhythm)\b/i);
+    if (m) return norm(m[1].replace(/^.*[\(\[]/, ''));
+  }
+  return '';
+}
+// artista e titolo dal nome del file, in più letture possibili: «01 - Artista - Titolo», «Artista - Titolo», «01 Titolo»
+function parseNames(path) {
+  const raw = path.split('/').pop().replace(/\.[^.]+$/, '').replace(/_/g, ' ').trim();
+  const out = [];
+  const add = (artist, title) => { title = (title || '').trim(); if (title && !out.some(o => o.artist === artist && o.title === title)) out.push({ artist: (artist || '').trim(), title }); };
+  for (const base of [raw.replace(/^\s*\d{1,3}\s*[-._)]\s*/, ''), raw.replace(/^\s*\d{1,3}\s+(?=\D)/, ''), raw]) {
+    const parts = base.split(/\s+[-–—]\s+/);
+    if (parts.length >= 3) { add(parts[0], parts[1]); add(parts[0], parts.slice(1).join(' - ')); add(parts[1], parts[2]); }
+    else if (parts.length === 2) add(parts[0], parts[1]);
+    add('', base);
+  }
+  return out;
+}
+function parseName(path) { return parseNames(path)[0] || { artist: '', title: '' }; }
+function recomputeOwn() {
+  LIB.ownByRiddim = new Map();
+  for (const tid of LIB.byTune.keys()) {
+    const t = D.tById.get(tid);
+    if (t) LIB.ownByRiddim.set(t.riddim, (LIB.ownByRiddim.get(t.riddim) || 0) + 1);
+  }
+}
+async function saveLib() {
+  await idb.set('lib', { entries: [...LIB.byTune.entries()], unmatched: LIB.unmatched.slice(0, 2000), rbUnmatched: LIB.rbUnmatched.slice(0, 2000), scanned: LIB.scanned, total: LIB.total, rbTotal: LIB.rbTotal });
+}
+async function loadLib() {
+  const v = await idb.get('lib');
+  if (v && v.entries) { LIB.byTune = new Map(v.entries); LIB.unmatched = v.unmatched || []; LIB.rbUnmatched = v.rbUnmatched || []; LIB.scanned = v.scanned || ''; LIB.total = v.total || 0; LIB.rbTotal = v.rbTotal || 0; }
+  const d = await idb.get('dir');
+  if (d) LIB.dir = d;
+  recomputeOwn();
+}
+const noAudio = () => L('In questa cartella non ci sono file audio: la libreria resta com\'era.', 'There are no audio files in this folder: your library stays as it was.');
+const when = v => typeof v === 'number' ? new Date(v).toLocaleString(loc(), { dateStyle: 'long', timeStyle: 'short' }) : v;
+async function scanFiles(items) { // items: [{path, getFile}]
+  const st = $('#l-status'), bw = $('#l-barwrap'), bar = $('#l-bar');
+  if (!items.length) {
+    st.textContent = noAudio();
+    return;
+  }
+  bw.hidden = false;
+  // quello che arriva da rekordbox (percorso assoluto, BPM, tonalità) sopravvive a una nuova scansione
+  const keep = new Map([...LIB.byTune.entries()].filter(([, e]) => e.a).map(([id, e]) => [id, { p: e.a.split('/').pop(), a: e.a, b: e.rb || e.b, k: e.rk || e.k, rb: e.rb, rk: e.rk, s: 'rb' }]));
+  const unmatched = [], found = new Set();
+  let done = 0;
+  for (const it of items) {
+    let file;
+    try { file = await it.getFile(); } catch (e) { done++; unmatched.push(it.path); continue; }
+    const tags = (await window.readAudioTags(file)) || {};
+    const fns = parseNames(it.path);
+    const hint = riddimHint(it.path, tags.album);
+    let t = null;
+    if (tags.title) t = matchTrack(tags.artist || (fns[0] || {}).artist || '', tags.title, hint);
+    for (const fn of fns) { if (t) break; t = matchTrack(fn.artist, fn.title, hint); }
+    if (t) {
+      const o = keep.get(t.id) || {};
+      // due file per lo stesso brano: si tiene quello con BPM e tonalità
+      if (found.has(t.id) && parseBpm(o.b) && !parseBpm(tags.bpm)) { done++; continue; }
+      const bpm = parseBpm(tags.bpm) ? tags.bpm : '';
+      const was = LIB.byTune.get(t.id), mx = was && was.mx && was.p === it.path ? was : null; // già misurato in una scansione precedente
+      keep.set(t.id, { p: it.path, a: o.a, rb: o.rb, rk: o.rk, b: bpm || o.rb || (mx ? mx.b : ''), k: tags.key || o.rk || (mx ? mx.k : ''), mx: mx ? 1 : undefined, s: 'dir' });
+      found.add(t.id);
+    } else unmatched.push(it.path);
+    done++;
+    if (done % 25 === 0 || done === items.length) {
+      bar.style.width = (done / items.length * 100).toFixed(1) + '%';
+      st.textContent = L(`Analizzo i file… ${fmt(done)} di ${fmt(items.length)} · riconosciuti ${fmt(found.size)}`, `Reading the files… ${fmt(done)} of ${fmt(items.length)} · ${fmt(found.size)} recognised`);
+      await new Promise(r => setTimeout(r, 0));
+    }
+  }
+  LIB.byTune = keep; LIB.unmatched = unmatched; LIB.total = items.length;
+  LIB.scanned = Date.now();
+  recomputeOwn();
+  await saveLib();
+  bw.hidden = true;
+  st.textContent = `${L('Fatto', 'Done')}: ${plur(found.size, 'brano riconosciuto', 'brani riconosciuti')} ${L('su', 'out of')} ${plur(items.length, 'file audio', 'file audio')}.`;
+  renderLibrary(); renderList(true);
+}
+async function* walkDir(dir, prefix) {
+  for await (const [name, h] of dir.entries()) {
+    if (name.startsWith('.')) continue;
+    if (h.kind === 'directory') { try { yield* walkDir(h, prefix + name + '/'); } catch (e) { /* sottocartella illeggibile: si salta */ } }
+    else if (AUDIO_RE.test(name)) yield { path: prefix + name, getFile: () => h.getFile() };
+  }
+}
+async function ensurePerm(h) {
+  try {
+    if ((await h.queryPermission({ mode: 'read' })) === 'granted') return true;
+    return (await h.requestPermission({ mode: 'read' })) === 'granted';
+  } catch (e) { return false; }
+}
+// una sola analisi alla volta: due scansioni insieme, o rekordbox durante una scansione, si cancellerebbero a vicenda
+let LIB_BUSY = false;
+async function libTask(fn) {
+  if (LIB_BUSY) { toast(L('Aspetta: sto ancora analizzando la libreria.', 'Hold on: I am still reading your library.')); return; }
+  LIB_BUSY = true;
+  $$('#v-libreria .lib-actions button, #v-libreria .lib-actions input').forEach(b => { b.disabled = true; });
+  try { await fn(); }
+  catch (e) { $('#l-status').textContent = L('Qualcosa è andato storto durante l\'analisi (', 'Something went wrong while reading (') + (e && e.message || e) + L('). La libreria resta com\'era: riprova.', '). Your library stays as it was: try again.'); $('#l-barwrap').hidden = true; }
+  finally { LIB_BUSY = false; $$('#v-libreria .lib-actions button, #v-libreria .lib-actions input').forEach(b => { b.disabled = false; }); }
+}
+async function pickDir() {
+  if (LIB_BUSY) return;
+  if (!window.showDirectoryPicker) { $('#l-dir2').click(); return; }
+  let h;
+  try { h = await window.showDirectoryPicker({ id: 'riddimario-music', mode: 'read' }); }
+  catch (e) { if (e && e.name !== 'AbortError') $('#l-dir2').click(); return; } // bloccato (es. pagina in un riquadro): metodo alternativo
+  await libTask(async () => {
+    $('#l-status').textContent = L('Elenco i file della cartella…', 'Listing the files in the folder…');
+    const items = [];
+    for await (const it of walkDir(h, '')) items.push(it);
+    if (!items.length) { $('#l-status').textContent = noAudio(); return; }
+    LIB.dir = h; LIB.files.clear();
+    await idb.set('dir', h);
+    await scanFiles(items);
+  });
+}
+async function pickDirFallback(fileList) {
+  await libTask(async () => {
+    const items = [], files = new Map();
+    for (const f of fileList) {
+      const full = f.webkitRelativePath || f.name;
+      if (!AUDIO_RE.test(f.name) || full.split('/').some(seg => seg.startsWith('.'))) continue;
+      const rel = full.split('/').slice(1).join('/') || f.name;
+      files.set(rel, f);
+      items.push({ path: rel, getFile: async () => f });
+    }
+    if (!items.length) { $('#l-status').textContent = noAudio(); return; }
+    LIB.files = files; LIB.dir = null; await idb.del('dir');
+    await scanFiles(items);
+  });
+}
+async function importRekordbox(file) { await libTask(() => importRekordboxNow(file)); }
+async function importRekordboxNow(file) {
+  const st = $('#l-status');
+  st.textContent = L('Leggo la collezione di rekordbox…', 'Reading the rekordbox collection…');
+  const doc = new DOMParser().parseFromString(await file.text(), 'application/xml');
+  const tracks = [...doc.querySelectorAll('COLLECTION > TRACK')];
+  if (!tracks.length) { st.textContent = L('Il file non sembra un XML di rekordbox (File › Esporta collezione in formato xml).', 'This does not look like a rekordbox XML file (File › Export Collection in xml format).'); return; }
+  let matched = 0;
+  const miss = [];
+  // una nuova collezione sostituisce quella vecchia: via i brani che venivano solo da rekordbox
+  for (const [id, e] of [...LIB.byTune.entries()]) {
+    if (e.s === 'rb') LIB.byTune.delete(id);
+    else if (e.a) LIB.byTune.set(id, { ...e, a: '', rb: '', rk: '' });
+  }
+  for (const el of tracks) {
+    const loc = el.getAttribute('Location') || '';
+    let abs = '';
+    const bare = loc.replace(/^file:\/\/localhost/, '').replace(/^file:\/\//, '');
+    try { abs = decodeURIComponent(bare); } catch (e) { abs = bare.replace(/%20/g, ' '); } // un «%» vero nel nome del file
+    if (/^\/[A-Za-z]:\//.test(abs)) abs = abs.slice(1);
+    const artist = el.getAttribute('Artist') || '', title = el.getAttribute('Name') || '';
+    const t = matchTrack(artist, title, riddimHint(abs, el.getAttribute('Album') || ''));
+    if (!t) { miss.push([artist, title].filter(Boolean).join(' – ') || abs); continue; }
+    const prev = LIB.byTune.get(t.id) || {};
+    const rb0 = el.getAttribute('AverageBpm') || '', rb = parseBpm(rb0) ? rb0 : '', rk = el.getAttribute('Tonality') || '';
+    LIB.byTune.set(t.id, { p: prev.p || abs.split('/').pop(), a: abs, rb, rk, b: prev.s === 'dir' && prev.b ? prev.b : rb || prev.b || '', k: prev.s === 'dir' && prev.k ? prev.k : rk || prev.k || '', s: prev.s || 'rb' });
+    matched++;
+  }
+  LIB.rbTotal = tracks.length; LIB.rbUnmatched = miss;
+  LIB.scanned = Date.now();
+  recomputeOwn(); await saveLib();
+  st.textContent = `${L('Collezione rekordbox', 'rekordbox collection')}: ${plur(matched, 'brano riconosciuto', 'brani riconosciuti')} ${L('su', 'out of')} ${fmt(tracks.length)}. ${L('BPM e tonalità importati.', 'BPM and keys imported.')}`;
+  renderLibrary(); renderList(true);
+}
+async function localFile(tid) {
+  const e = LIB.byTune.get(tid);
+  if (!e || e.s === 'rb' && !e.p) return null;
+  if (LIB.files.has(e.p)) return LIB.files.get(e.p);
+  if (LIB.dir && e.s === 'dir') {
+    if (!(await ensurePerm(LIB.dir))) return null;
+    try {
+      let h = LIB.dir;
+      const segs = e.p.split('/');
+      for (const s of segs.slice(0, -1)) h = await h.getDirectoryHandle(s);
+      return await (await h.getFileHandle(segs[segs.length - 1])).getFile();
+    } catch (err) { return null; }
+  }
+  return null;
+}
+function renderLibrary() {
+  const n = LIB.byTune.size;
+  const rids = LIB.ownByRiddim.size;
+  const withBpm = [...LIB.byTune.values()].filter(e => parseBpm(e.b)).length;
+  const cell = (v, l) => `<div><b>${fmt(v)}</b>${l}</div>`;
+  $('#l-stats').innerHTML = n ? cell(n, noun(n, 'brano riconosciuto', 'brani riconosciuti')) + cell(rids, noun(rids, 'riddim coperto', 'riddim coperti'))
+    + (LIB.total ? cell(LIB.total, L('file nella cartella', 'files in the folder')) : '') + (LIB.rbTotal ? cell(LIB.rbTotal, L('brani in rekordbox', 'tunes in rekordbox')) : '')
+    + cell(withBpm, L('con BPM noto', 'with a known BPM')) : '';
+  if (!$('#l-status').textContent) $('#l-status').textContent = n ? `${L('Ultima analisi', 'Last read')}: ${when(LIB.scanned)}.${LIB.dir ? L(' Cartella collegata: ', ' Connected folder: ') + LIB.dir.name + '.' : ''}` : L('Nessuna libreria collegata.', 'No library connected.');
+  const miss = missingMix().length, mb = $('#l-meas');
+  if (!M.run) { mb.hidden = !miss; mb.textContent = `${L('Misura BPM e tonalità di', 'Measure BPM and key of')} ${plur(miss, 'brano', 'brani')}`; }
+  const um = LIB.unmatched.length + LIB.rbUnmatched.length;
+  $('#l-unmatched-n').textContent = um ? `(${fmt(um)})` : '';
+  $('#l-unmatched').innerHTML = LIB.unmatched.slice(0, 500).map(p => `<li>${esc(p)}</li>`).join('')
+    + LIB.rbUnmatched.slice(0, 500).map(p => `<li>${esc(p)} <span class="dim">· rekordbox</span></li>`).join('');
+  $('#l-unmatched-wrap').hidden = !um;
+  $('#l-root').value = store.get('root', '');
+}
+
+/* ---------- lettore ---------- */
+const P = { q: [], pos: -1, url: '', tok: 0 };
+const audio = $('#audio');
+async function previewUrl(t) {
+  if (U.prev[t.id] !== undefined) return U.prev[t.id];
+  if (S.netBlocked && Date.now() - S.netBlocked < 60000) return '';
+  const artist = names(t.artists);
+  const title = t.title.replace(/\(.*?\)|\[.*?\]/g, ' ');
+  // Senza «media=music»: con quel parametro Apple rimanda gli iPhone all'app Musica e il browser non riceve i risultati.
+  const url = 'https://itunes.apple.com/search?' + new URLSearchParams({ term: (artist + ' ' + title).slice(0, 120), entity: 'song', limit: '25' });
+  let j;
+  try {
+    const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+    const tm = ctl && setTimeout(() => ctl.abort(), 8000);
+    const res = await fetch(url, ctl ? { signal: ctl.signal } : {});
+    clearTimeout(tm);
+    if (!res.ok) return ''; // servizio occupato: si riprova la prossima volta, niente in memoria
+    j = await res.json();
+    S.netBlocked = 0;
+  } catch (e) {
+    // rete assente o richiesta bloccata (succede dentro claude.ai): si riprova tra un minuto
+    if (e && e.name !== 'AbortError') S.netBlocked = Date.now();
+    return '';
+  }
+  if (!j || !Array.isArray(j.results)) return '';
+  const best = bestPreview(t, j.results.map(x => ({ title: x.trackName, artist: x.artistName, url: x.previewUrl, album: x.collectionName, date: x.releaseDate })));
+  U.prev[t.id] = best;
+  U.prevOrder = (U.prevOrder || store.get('prevOrder', [])).filter(x => x !== t.id).concat(t.id);
+  if (U.prevOrder.length > 4000) U.prevOrder.splice(0, 1000).forEach(k => { delete U.prev[k]; });
+  clearTimeout(previewUrl.h);
+  previewUrl.h = setTimeout(() => { store.set('prev', U.prev); store.set('prevOrder', U.prevOrder); }, 1500);
+  return best;
+}
+// --- quale risultato è davvero la stessa incisione. Prima bastava un titolo simile, e «Clothes» faceva sentire
+// «Bad Inna New Clothes» o un remix: sembrava sbagliato il riddim, ed era sbagliata l'anteprima.
+const RX = {
+  rework: /\b(remix(?:es|ed)?|rmx|refix|bootleg|live|acoustic|unplugged|cover|karaoke|tribute|medley|mega ?mix|mash ?up|sped up|slowed|nightcore|remake|re ?record(?:ed|ing)|demo|rehearsal|sessions?|reprise|acapella|a cappella|vip|rework(?:ed)?|dubstep|jungle|drum and bass|dnb|house|club|edit|flip|lo ?fi|orchestral|piano|mixed)\b/,
+  same: /\b(radio|single|album|original) edit\b/,
+  dub: /\b(dub|dubs|dubwise|version|instrumental|instr|riddim|rhythm)\b/,
+  vocal: /\b(radio|album|single|lp|original|12|7|45|inch|long|full|extended|vocal|uk|jamaican|ja) version\b/
+};
+// titolo senza parentesi né code dopo il trattino, e a parte ciò che contengono
+function splitTitle(x) {
+  let base = String(x || ''), extra = '';
+  base = base.replace(/\(([^)]*)\)|\[([^\]]*)\]/g, (m, a, b) => { extra += ' ' + (a || b || ''); return ' '; });
+  const m = base.match(/\s[-–—]\s(.*)$/);
+  if (m) { extra += ' ' + m[1]; base = base.slice(0, m.index); }
+  base = base.replace(/\s(feat|ft|featuring)\.?\s.*$/i, '');
+  return [norm(base.replace(/['’]/g, '')), norm(extra)];
+}
+const variant = x => !x ? 0 : RX.rework.test(x) && !RX.same.test(x) ? 1 : RX.dub.test(x) && !RX.vocal.test(x) ? 2 : 0;
+// quanto due titoli coincidono a meno di piccole differenze di grafia (da 0 a 1)
+function closeness(a, b) {
+  a = a.replace(/ /g, ''); b = b.replace(/ /g, '');
+  if (a === b) return 1;
+  if (!a || !b || Math.abs(a.length - b.length) > 3) return 0;
+  let p = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) { const c = [i]; for (let j = 1; j <= b.length; j++) c[j] = Math.min(p[j] + 1, c[j - 1] + 1, p[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); p = c; }
+  return 1 - p[b.length] / Math.max(a.length, b.length);
+}
+const ridKey = n => norm(String(n || '').replace(/\(\d+\)\s*$/, '')).replace(/\b(the|riddim|rhythm)\b/g, ' ').replace(/ +/g, ' ').trim();
+const bareName = n => norm(n).replace(/^(the|papa|daddy|mr|dj|mc) (?=.)/, '').replace(/ /g, '');
+let RIDNAMES = null;
+// riddim nominati dal titolo di un disco («Diwali Riddim», «Riddim Driven: Diwali»): insieme di famiglie, vuoto se non ne nomina
+function discFamilies(album) {
+  if (!/riddim|rhythm (album|track)/i.test(album || '')) return new Set();
+  if (!RIDNAMES) { RIDNAMES = new Map(); for (const r of D.R) for (const n of [r.name, ...(r.alt || [])]) { const k = ridKey(n); if (k.length > 2) { if (!RIDNAMES.has(k)) RIDNAMES.set(k, new Set()); RIDNAMES.get(k).add(r.root); } } }
+  let x = album.replace(/^.*(riddim driven|rhythm album|rhythm track|riddim rider)[^:\-–]*[:\-–]?/i, '');
+  x = x.replace(/\b(riddims?|rhythm)\b.*$/i, '');
+  const out = new Set();
+  for (const part of [x, ...x.split(/\s*(?:\/|&|\band\b|:|-)\s*/i)]) for (const f of RIDNAMES.get(ridKey(part.replace(/,?\s*(vol|volume|part|pt)\.?\s*\d+.*$/i, ''))) || []) out.add(f);
+  return out;
+}
+// il risultato che è la stessa incisione del brano: titolo uguale, un artista uguale, nessun remix o versione dal vivo;
+// a parità vince il disco intitolato al riddim giusto o dell'anno giusto. Un disco intitolato a un altro riddim è escluso.
+function bestPreview(t, results) {
+  const [tb, tx] = splitTitle(t.title), tv = t.flags & 2 ? 2 : variant(tx);
+  const arts = t.artists.map(a => norm((D.P.get(a) || {}).name)).filter(x => x.length > 1);
+  const root = (D.rById.get(t.riddim) || {}).root, rk = ridKey((D.rById.get(t.riddim) || {}).name);
+  let best = '', bs = 0;
+  for (const x of results) {
+    if (!x.url) continue;
+    const [xb, xx] = splitTitle(x.title), xv = variant(xx), c = closeness(tb, xb);
+    if (c < 0.85) continue;
+    if (xv !== tv && !(tv === 2 && xv === 0 && !xx)) continue;
+    if (xv === 1 && !hasAll(tx.split(' ').filter(w => w.length > 2), xx)) continue;
+    const xa = ' ' + norm(x.artist) + ' ', xc = xa.replace(/ /g, '');
+    // un nome di una parola sola dev'essere identico (Ghost non è Ghost Quartet); quelli più lunghi basta che ci siano
+    const xp = String(x.artist || '').split(/\s*(?:,|&|\+|\/|\b(?:and|feat|ft|featuring|with|meets|vs|x)\b\.?)\s*/i).map(bareName);
+    const na = arts.filter(a => { const c = bareName(a); return xp.includes(c) || bareName(x.artist) === c || / /.test(a) && (xa.includes(' ' + a + ' ') || c.length > 4 && xc.includes(c)); }).length;
+    if (arts.length && !na) continue;
+    const fam = discFamilies(x.album), al = ' ' + ridKey(x.album) + ' ', y = parseInt(x.date, 10) || 0;
+    const right = fam.has(root) || rk.length > 2 && /riddim|rhythm/i.test(x.album || '') && al.includes(' ' + rk + ' ');
+    if (fam.size && !right) continue;
+    const named = !right && /\briddim\b/i.test(x.album || ''); // intitolato a un riddim che l'archivio non riconosce: solo se non c'è altro
+    const s = c * 2 + (arts.length ? na / arts.length : 0) + (right ? 3 : named ? -1.5 : 0) + (y && t.year && Math.abs(y - t.year) <= 1 ? 1 : 0);
+    if (s > bs) { bs = s; best = [x.url, x.album ? `“${x.album}”${y ? ` (${y})` : ''}` : '']; }
+  }
+  return best;
+}
+/* ---------- misura di BPM e tonalità ---------- */
+const centerOf = t => ({ mento: 110, ska: 125, rocksteady: 80, early: 82, roots: 76, lovers: 78, earlydh: 82, digital: 95, dancehall: 100, onedrop: 78, soca: 130 })[(D.rById.get(t.riddim) || {}).style] || 90;
+// Ascolta l'anteprima mentre suona e ne ricava BPM e tonalità: restano solo i due valori, l'audio non viene conservato.
+// Funziona dove il browser sa «ascoltare» il lettore (Chrome, Edge, Firefox, Android); su Safari e iPhone il brano suona e basta.
+const M = { ctx: null, stop: null };
+function measure(t, my) {
+  if (M.stop) M.stop();
+  const cap = audio.captureStream || audio.mozCaptureStream;
+  if (!cap || !window.analyzeAudio || t.bpm && t.key || (U.an[t.id] || [])[4] === 2 || LIB.byTune.has(t.id)) return;
+  try {
+    M.ctx = M.ctx || new (window.AudioContext || window.webkitAudioContext)();
+    if (M.ctx.state === 'suspended') M.ctx.resume().catch(() => {});
+    const src = M.ctx.createMediaStreamSource(cap.call(audio)), node = M.ctx.createScriptProcessor(8192, 1, 1), sr = M.ctx.sampleRate;
+    const parts = [];
+    let n = 0, on = true;
+    const stop = () => {
+      if (!on) return;
+      on = false; M.stop = null;
+      src.disconnect(); node.disconnect(); node.onaudioprocess = null;
+      if (n < sr * 15) return; // troppo poco per una misura affidabile
+      const x = new Float32Array(n);
+      let o = 0;
+      for (const p of parts) { x.set(p, o); o += p.length; }
+      parts.length = 0;
+      setTimeout(() => {
+        const r = window.analyzeAudio(x, sr, centerOf(t));
+        if (!r || !(r.bpm || r.key)) return;
+        U.an[t.id] = [r.bpmConf >= 0.05 ? r.bpm : 0, r.keyConf >= 0.05 ? r.key : '', Math.round(r.bpmConf * 100) / 100, Math.round(r.keyConf * 100) / 100, 2]; // 2 = versione del metodo: le misure più vecchie si rifanno al prossimo ascolto
+        store.set('an', U.an); S.meas.add(t.riddim);
+        const s = [U.an[t.id][0] ? `${Math.round(r.bpm)} BPM` : '', U.an[t.id][1] && U.an[t.id][1] + '?'].filter(Boolean).join(' · ');
+        if (my === P.tok && s && !$('#player').hidden) $('#p-sub').textContent += ` · ${s} ${L('misurati ora', 'just measured')}`;
+        if (S.view === 'riddim' && S.curR === t.riddim) {
+          const note = $('#r-detail .mix .note'); if (note) note.innerHTML = mixNote(riddimMix(t.riddim));
+          renderTunes(); renderCompat(t.riddim);
+        }
+      }, 50);
+    };
+    node.onaudioprocess = e => { if (audio.paused || !on) return; const c = e.inputBuffer.getChannelData(0); parts.push(new Float32Array(c)); n += c.length; if (n > sr * 27) stop(); };
+    src.connect(node); node.connect(M.ctx.destination); // il nodo non emette suono: serve solo a tenerlo attivo
+    M.stop = stop;
+  } catch (e) { /* il browser non lo permette: si ascolta senza misurare */ }
+}
+// BPM e tonalità dei tuoi file che non li hanno nei tag: si analizzano i 90 secondi centrali
+async function measureFile(file, t) {
+  const Ctx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  if (!Ctx || !window.analyzeAudio) return null;
+  const buf = await new Ctx(1, 1, 22050).decodeAudioData(await file.arrayBuffer());
+  const len = Math.min(buf.length, Math.round(buf.sampleRate * 90)), at = Math.floor((buf.length - len) / 2), x = new Float32Array(len);
+  for (let c = 0; c < Math.min(2, buf.numberOfChannels); c++) { const d = buf.getChannelData(c); for (let i = 0; i < len; i++) x[i] += d[at + i] / Math.min(2, buf.numberOfChannels); }
+  return window.analyzeAudio(x, buf.sampleRate, centerOf(t));
+}
+const missingMix = () => [...LIB.byTune.entries()].filter(([, e]) => e.s === 'dir' && !e.mx && !(parseBpm(e.b) && camelot(e.k)));
+async function measureLibrary() {
+  const st = $('#l-status'), bw = $('#l-barwrap'), bar = $('#l-bar'), todo = missingMix();
+  let done = 0, ok = 0, bad = 0;
+  if (LIB.dir && !LIB.files.size && !(await ensurePerm(LIB.dir))) { toast(L('Per misurare i brani serve il permesso di leggere la cartella.', 'To measure the tunes I need permission to read the folder.')); return; }
+  bw.hidden = false; M.halt = false; M.run = true; $('#l-meas').textContent = L('Ferma la misura', 'Stop measuring');
+  for (const [tid, e] of todo) {
+    if (M.halt) break;
+    try {
+      const f = await localFile(tid), r = f && await measureFile(f, D.tById.get(tid));
+      if (r) { if (!parseBpm(e.b) && r.bpm) e.b = String(r.bpm); if (!camelot(e.k) && r.key) e.k = r.key; e.mx = 1; ok++; } else bad++;
+    } catch (err) { bad++; }
+    done++;
+    bar.style.width = (done / todo.length * 100).toFixed(1) + '%';
+    st.textContent = L(`Misuro BPM e tonalità… ${fmt(done)} di ${fmt(todo.length)}`, `Measuring BPM and key… ${fmt(done)} of ${fmt(todo.length)}`);
+    if (done % 20 === 0) await saveLib();
+    await new Promise(r => setTimeout(r, 0));
+  }
+  M.run = false;
+  await saveLib();
+  bw.hidden = true;
+  st.textContent = `${L('Misurati', 'Measured')} ${plur(ok, 'brano', 'brani')}${bad ? `; ${plur(bad, 'file non leggibile', 'file non leggibili')} ${L('da questo browser', 'by this browser')}` : ''}.`;
+  renderLibrary(); renderList(true);
+}
+
+// da dove viene il suono, nella lingua scelta; si riscrive anche quando si cambia lingua
+function srcText() {
+  const k = P.src, from = P.from ? L(' da ', ' from ') + L(P.from.replace(/“/g, '«').replace(/”/g, '»'), P.from) : '';
+  return { find: L('cerco…', 'searching…'), file: L('file locale', 'local file'), apple: L('anteprima Apple Music', 'Apple Music preview') + from, none: L('non disponibile', 'not available'), bad: L('non riproducibile', 'cannot be played') }[k]
+    + (P.tap ? L(' · tocca play per avviare', ' · tap play to start') : '');
+}
+function showPlayer(t, src, tap) {
+  P.src = src; P.tap = !!tap;
+  $('#player').hidden = false; document.body.classList.add('has-player');
+  $('#p-disc').style.setProperty('--c', `var(--s-${t ? (D.rById.get(t.riddim) || {}).style || 'unknown' : 'unknown'})`);
+  $('#p-title').textContent = t ? `${t.title} — ${names(t.artists)}` : '';
+  $('#p-sub').textContent = t ? `${(D.rById.get(t.riddim) || {}).name || ''} riddim${t.year ? ' · ' + t.year : ''} · ${srcText()}` : '';
+  renderQueue();
+}
+// dir: verso cui saltare i brani senza anteprima (+1 avanti, −1 quando si torna indietro)
+async function playAt(pos, dir = 1) {
+  if (pos < 0 || pos >= P.q.length) return;
+  const t = D.tById.get(P.q[pos]);
+  if (!t) { if (pos + dir >= 0 && pos + dir < P.q.length) playAt(pos + dir, dir); return; }
+  const my = ++P.tok;
+  P.pos = pos;
+  audio.pause();
+  if (M.stop) M.stop();
+  if (P.url) { URL.revokeObjectURL(P.url); P.url = ''; }
+  showPlayer(t, 'find');
+  const f = await localFile(t.id);
+  if (my !== P.tok) return;
+  let src = '', label = '';
+  if (f) { P.url = URL.createObjectURL(f); src = P.url; label = 'file'; }
+  else {
+    const e = LIB.byTune.get(t.id);
+    if (e && e.s === 'dir' && !LIB.files.size && !P.relinkNoted) { P.relinkNoted = true; toast(L('Questo brano è nella tua libreria, ma il browser ha dimenticato la cartella: ricollegala dalla pagina Libreria. Intanto suona l\'anteprima.', 'This tune is in your library, but the browser has forgotten the folder: connect it again on the Library page. Meanwhile here is the preview.'), 7000); }
+    src = await previewUrl(t);
+    if (my !== P.tok) return;
+    label = 'apple';
+    if (src) { P.from = src[1] || ''; src = src[0]; }
+  }
+  if (!src) {
+    const offline = !!S.netBlocked;
+    const why = offline ? L('Le anteprime non si caricano: controlla la connessione. Dentro claude.ai sono bloccate: funzionano sul sito nicdalic.github.io/riddimario-web.', 'Previews are not loading: check your connection. They are blocked inside claude.ai: they work on nicdalic.github.io/riddimario-web.') : L('Nessuna anteprima trovata per questo brano.', 'No preview found for this tune.');
+    toast(`${esc(why)} <a href="${yt(names(t.artists) + ' ' + t.title)}" target="_blank" rel="noopener">${L('Cercalo su YouTube', 'Search on YouTube')}</a>`, 6000);
+    audio.removeAttribute('src'); audio.load();
+    showPlayer(t, 'none');
+    if (P.q.length > 1 && pos + dir >= 0 && pos + dir < P.q.length && !offline) setTimeout(() => { if (my === P.tok) playAt(pos + dir, dir); }, 1200);
+    return;
+  }
+  const apple = label === 'apple';
+  if (apple) audio.crossOrigin = 'anonymous'; else audio.removeAttribute('crossorigin');
+  audio.src = src;
+  let blocked = false;
+  try { await audio.play(); } catch (e) { blocked = e && e.name === 'NotAllowedError'; }
+  if (my !== P.tok) return;
+  showPlayer(t, label, blocked);
+  if (apple) measure(t, my);
+  mediaSession(t);
+}
+// comandi e titolo sulla schermata di blocco del telefono
+function mediaSession(t) {
+  if (!('mediaSession' in navigator) || !t) return;
+  try {
+    navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: names(t.artists), album: ((D.rById.get(t.riddim) || {}).name || '') + ' riddim' });
+    navigator.mediaSession.setActionHandler('nexttrack', () => playAt(P.pos + 1));
+    navigator.mediaSession.setActionHandler('previoustrack', () => playAt(P.pos - 1, -1));
+  } catch (e) { /* non supportato */ }
+}
+function playList(tids, start = 0) {
+  if (!tids.length) { toast(L('Nessun brano da ascoltare.', 'No tunes to play.')); return; }
+  const lib = tids.filter(id => LIB.byTune.has(id));
+  const from = Math.max(0, start - 50);
+  P.q = tids.slice(from, from + 400);
+  if (lib.length && start === 0) P.q = [...lib, ...tids.filter(id => !LIB.byTune.has(id))].slice(0, 400);
+  playAt(start - from);
+}
+function renderQueue() {
+  const ql = $('#p-queue');
+  ql.innerHTML = P.q.map((id, i) => { const t = D.tById.get(id); return t ? `<li><button type="button" data-qi="${i}" class="${i === P.pos ? 'cur' : ''}"${i === P.pos ? ' aria-current="true"' : ''}>${esc(t.title)} — ${esc(names(t.artists))}</button></li>` : ''; }).join('');
+  const cur = ql.querySelector('.cur');
+  if (cur && !ql.hidden) cur.scrollIntoView({ block: 'nearest' });
+  playState();
+}
+function playState() {
+  $('#p-play').innerHTML = icon(audio.paused ? 'play' : 'pause');
+  $('#p-play').setAttribute('aria-label', audio.paused ? L('Riproduci', 'Play') : L('Pausa', 'Pause'));
+  document.body.classList.toggle('playing', !audio.paused);
+}
+
+/* ---------- classifiche ---------- */
+const C = Object.assign({ n: 50, style: '', per: '', from: '', to: '', scene: '', crit: 'tunes', pick: 'orig', who: null, fam: true }, store.get('chart', {}));
+const PERIOD = { '': [0, 0], 1950: [0, 1959], 1960: [1960, 1969], 1970: [1970, 1979], 1980: [1980, 1989], 1990: [1990, 1999], 2000: [2000, 2009], 2010: [2010, 2019], 2020: [2020, 0] };
+const CRIT = {
+  tunes: { head: ['Brani', 'Tunes'], unit: ['brano', 'brani'], note: ['Più incisi: quanti brani sono stati incisi sul riddim. È la misura più diretta di quanto cantanti e deejay lo hanno usato.', 'Most recorded: how many tunes were cut on the riddim. It is the most direct measure of how much singers and deejays have used it.'] },
+  years: { head: ['Anni', 'Years'], unit: ['anno', 'anni'], note: ['Incisi più a lungo: in quanti anni diversi qualcuno ci ha inciso sopra. Premia i classici che tornano e lascia indietro le compilation uscite tutte insieme.', 'Longest running: in how many different years someone recorded on it. It rewards the classics that keep coming back over compilations released all at once.'] },
+  pop: { head: ['Ascolti', 'Plays'], unit: ['ascolto', 'ascolti'], note: ['Più ascoltati: la somma degli ascolti registrati da ListenBrainz per i brani del riddim. Misura cosa si ascolta oggi in streaming e nelle collezioni digitali: i vinili mai ristampati restano indietro.', 'Most listened to: total plays recorded by ListenBrainz for the tunes on the riddim. It shows what people stream and play from digital collections today: vinyl that was never reissued falls behind.'] },
+  versions: { head: ['Versioni', 'Versions'], unit: ['versione', 'versioni'], note: ['Più rifatti: quante versioni ha avuto il riddim madre, cioè quante volte è stato risuonato in studio. Sono i cosiddetti foundation riddim, quelli di fondazione.', 'Most re-played: how many versions the original riddim has had, that is, how many times it was played again in the studio. These are the so-called foundation riddims.'] }
+};
+function yearsOf(r) {
+  if (r._yrs == null) { const s = new Set(); for (const t of D.tByRiddim.get(r.id) || []) if (t.year) s.add(t.year); r._yrs = s.size; }
+  return r._yrs;
+}
+function chartMetric(r) {
+  if (C.crit === 'years') return yearsOf(r);
+  if (C.crit === 'versions') return (D.rById.get(r.root) || r).familyVersions || 0;
+  if (C.crit === 'pop') return r.pop || 0;
+  return r.tunes;
+}
+function chartYears() {
+  if (C.per === 'custom') {
+    let a = +C.from || 0, b = +C.to || 0;
+    if (a && b && a > b) [a, b] = [b, a];
+    return [a, b];
+  }
+  return PERIOD[C.per] || [0, 0];
+}
+function perLabel() {
+  if (C.per !== 'custom') { const o = C.per && $(`#c-per option[value="${C.per}"]`); return o ? o.textContent : ''; }
+  const [a, b] = chartYears();
+  return a && b ? (a === b ? String(a) : `${a}–${b}`) : a ? `${L('dal', 'since')} ${a}` : b ? `${L('fino al', 'up to')} ${b}` : '';
+}
+// brano da cui partire: quello scelto da te, poi l'originale, poi uno dei tuoi file, poi la prima incisione nota
+function keyTune(r, own) {
+  const ts = own && own.length ? own : (D.tByRiddim.get(r.id) || []);
+  const mine = D.tById.get(U.pick[r.id]);
+  if (mine && ts.includes(mine)) return mine;
+  const pool = ts.filter(t => !(t.flags & 2));
+  return (pool.length ? pool : ts.slice()).sort(tuneOrder)[0];
+}
+function pickSelect(r, cur) {
+  const all = D.tByRiddim.get(r.id) || [];
+  const ts = (all.some(t => !(t.flags & 2)) ? all.filter(t => !(t.flags & 2)) : all.slice()).sort(tuneOrder);
+  if (cur && !ts.some(t => t.id === cur)) { const c = D.tById.get(cur); if (c) ts.unshift(c); }
+  return `<select data-pick="${r.id}" aria-label="${L('Scegli il brano per', 'Choose the tune for')} ${esc(r.name)}">
+    ${U.pick[r.id] ? `<option value="">${L('Torna alla scelta automatica', 'Back to the automatic choice')}</option>` : ''}
+    ${ts.map(t => `<option value="${t.id}"${t.id === cur ? ' selected' : ''}>${esc(t.title)} — ${esc(names(t.artists) || '?')}${t.year ? ' · ' + t.year : ''}${t.flags & 1 ? L(' · originale', ' · original') : ''}${t.pop ? ' · ' + plur(t.pop, 'ascolto', 'ascolti') : ''}${LIB.byTune.has(t.id) ? ' · ' + inLib() : ''}</option>`).join('')}</select>`;
+}
+const lib01 = t => LIB.byTune.has(t.id) ? 1 : 0;
+// ordine dei brani di un riddim per le classifiche: più ascoltato o originale, poi file in libreria, poi anno
+function tuneOrder(a, b) {
+  const orig = ((b.flags & 1) - (a.flags & 1)) || lib01(b) - lib01(a) || (a.year || 9999) - (b.year || 9999) || a.id - b.id;
+  return C.pick === 'pop' ? ((b.pop || 0) - (a.pop || 0)) || orig : orig;
+}
+function chartRows() {
+  const [from, to] = chartYears();
+  const who = C.who != null ? D.P.get(C.who) : null;
+  let pool = D.R, mine = null;
+  if (who) {
+    // riddim su cui la persona ha inciso o che ha prodotto; i suoi brani vengono prima di quelli prodotti
+    mine = new Map();
+    const add = (rid, t) => { if (!mine.has(rid)) mine.set(rid, []); if (t) mine.get(rid).push(t); };
+    for (const t of D.tByArtist.get(who.id) || []) add(t.riddim, t);
+    for (const t of D.tByProd.get(who.id) || []) if (!(mine.get(t.riddim) || []).some(x => x.artists.includes(who.id))) add(t.riddim, t);
+    for (const rid of D.rByProd.get(who.id) || []) add(rid);
+    pool = [...mine.keys()].map(id => D.rById.get(id)).filter(Boolean);
+  }
+  let list = pool.filter(r => !r.unnamed && r.tunes > 0
+    && (!C.style || r.style === C.style) && (!C.scene || r.scene === C.scene)
+    && (!from || (r.year && r.year >= from)) && (!to || (r.year && r.year <= to)));
+  // con un artista scelto, «più ascoltati» conta gli ascolti dei suoi brani su quel riddim
+  for (const r of list) r._m = C.crit === 'pop' && mine ? (mine.get(r.id) || []).reduce((s, t) => s + (t.pop || 0), 0) : chartMetric(r);
+  if (C.crit === 'pop') list = list.filter(r => r._m > 0);
+  const dedupe = C.fam || C.crit === 'versions';
+  list.sort((a, b) => b._m - a._m || (dedupe ? (a.id === a.root ? 0 : 1) - (b.id === b.root ? 0 : 1) : 0) || b.tunes - a.tunes || (a.year || 9999) - (b.year || 9999) || a.name.localeCompare(b.name));
+  const out = [], fams = new Set();
+  for (const r of list) {
+    if (dedupe && fams.has(r.root)) continue;
+    fams.add(r.root);
+    const t = keyTune(r, mine && mine.get(r.id));
+    if (!t) continue;
+    out.push({ r, t, m: r._m });
+    if (out.length >= C.n) break;
+  }
+  return { out, who };
+}
+function chartTitle(who) {
+  return [`Top ${C.n}`, C.style && styleName(C.style), perLabel(), C.scene && sceneName(C.scene), who && who.name].filter(Boolean).join(' · ');
+}
+function writeChart() {
+  $$('#c-form [data-n]').forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.n === C.n)));
+  $('#c-style').value = C.style; $('#c-per').value = C.per; $('#c-scene').value = C.scene; $('#c-crit').value = C.crit; $('#c-pick').value = C.pick;
+  $('#c-from').value = C.from; $('#c-to').value = C.to; $('#c-fam').checked = C.fam;
+  $('#c-years').hidden = C.per !== 'custom';
+  const who = C.who != null ? D.P.get(C.who) : null;
+  if (who && document.activeElement !== $('#c-who')) $('#c-who').value = who.name;
+}
+function renderChart() {
+  store.set('chart', C);
+  if (/^#classifiche-artista-/.test(location.hash) && location.hash !== '#classifiche-artista-' + C.who) history.replaceState(null, '', '#classifiche');
+  const { out, who } = chartRows();
+  S.chart = out;
+  const cr = CRIT[C.crit];
+  const [from, to] = chartYears();
+  const late = (from || 0) >= 2011 || C.per === '2010' || C.per === '2020';
+  $('#c-note').textContent = L(...cr.note) + (late ? L(' Dopo il 2010 l\'archivio è più rado: per questi anni la classifica è indicativa.', ' After 2010 the archive is thinner: for these years the chart is only indicative.') : '')
+    + (C.crit === 'versions' ? L(' Con questo criterio ogni famiglia compare una volta sola.', ' With this ranking each family appears only once.') : '');
+  $('#c-fam').disabled = C.crit === 'versions';
+  $('#c-mh').textContent = L(...cr.head);
+  const title = chartTitle(who);
+  $('#c-title').textContent = title;
+  $('#c-count').textContent = !out.length ? '' : out.length < C.n ? L(`Con questi filtri trovo ${plur(out.length, 'riddim', 'riddim')}.`, `These filters match ${plur(out.length, 'riddim', 'riddim')}.`) : '';
+  $('#c-play').disabled = $('#c-save').disabled = $('#c-copy').disabled = !out.length;
+  const inSet = new Set(curSet().items);
+  $('#c-list').innerHTML = out.length ? out.map(({ r, t, m }, i) => {
+    const e = LIB.byTune.get(t.id);
+    const own = LIB.ownByRiddim.get(r.id) || 0;
+    const prods = r.producers.slice(0, 2).map(p => esc((D.P.get(p) || {}).name || '')).filter(Boolean).join(', ');
+    const flags = (t.flags & 1 ? `<span class="flag o">${L('originale', 'original')}</span>` : '') + (e ? `<span class="flag l">${inLib()}</span>` : '');
+    const artists = t.artists.map(a => `<a href="#artista-${a}">${esc((D.P.get(a) || {}).name || '?')}</a>`).join(' & ') || `<span class="m">${unkArtist()}</span>`;
+    const q = names(t.artists) + ' ' + t.title;
+    return `<tr data-t="${t.id}">
+      <td class="rk">${i + 1}</td>
+      <td class="rd"><a href="#riddim-${r.id}"><b>${esc(r.name)}</b></a> <span class="m nw">· ${r.year || noYear()}</span><br><span class="m">${dot(r.style)} ${esc(styleName(r.style))}${prods ? ' · ' + prods : ''}${own ? ` <span class="own nw">· ${plur(own, 'tuo file', 'tuoi file')}</span>` : ''}</span></td>
+      <td class="tn"><b>${esc(t.title)}</b>${flags}${U.pick[r.id] === t.id ? `<span class="flag p">${L('scelto da te', 'your pick')}</span>` : ''}<br>${artists} <span class="m nw">· ${t.year || noYear()}</span>${t.pop && !(C.crit === 'pop' && t.pop === m) ? ` <span class="m nw">· ${plur(t.pop, 'ascolto', 'ascolti')}</span>` : ''}${who ? '' : `<br><button type="button" class="link small" data-change="${r.id}">${L('Cambia brano', 'Change tune')}</button>`}</td>
+      <td class="mt"${m >= 10000 ? ` title="${plur(m, ...cr.unit)}"` : ''}><b>${short(m)}</b><span class="m"> ${noun(m, ...cr.unit)}</span></td>
+      <td class="act"><button type="button" class="ib" data-play="${t.id}" aria-label="${L('Ascolta', 'Play')} ${esc(t.title)}">${icon('play')}</button>
+        <button type="button" class="ib${inSet.has(t.id) ? ' on' : ''}" data-add="${t.id}" aria-pressed="${inSet.has(t.id)}" aria-label="${setLabel(inSet.has(t.id))}">${inSet.has(t.id) ? '✓' : '+'}</button>
+        <a class="ib" href="${yt(q)}" target="_blank" rel="noopener" aria-label="${L('Cerca su YouTube', 'Search on YouTube')}: ${esc(t.title)}">YT</a></td></tr>`;
+  }).join('') : `<tr><td colspan="5"><div class="empty">${L('Nessun riddim con questi filtri', 'No riddims match these filters')}${who ? ` ${L('per', 'for')} ${esc(who.name)}` : ''}. ${L('Prova ad allargare il periodo o a togliere il genere.', 'Try a wider period or remove the genre.')}</div></td></tr>`;
+}
+function renderWho() {
+  const v = $('#c-who').value;
+  const who = C.who != null ? D.P.get(C.who) : null;
+  const q = norm(v);
+  if (!q || (who && v === who.name)) { $('#c-whosug').innerHTML = ''; return; }
+  const ppl = q.length < 2 ? [] : [...D.P.values()].filter(p => p.nt + p.np + p.nr > 0 && p.n.includes(q))
+    .sort((a, b) => ((b.n === q) - (a.n === q)) || ((b.n.startsWith(q)) - (a.n.startsWith(q))) || (b.nt + b.np) - (a.nt + a.np)).slice(0, 6);
+  $('#c-whosug').innerHTML = ppl.length ? ppl.map(p => `<button type="button" class="chip" data-who="${p.id}">${esc(p.name)} <span class="m">${fmt(p.nt + p.np)}</span></button>`).join('')
+    : (q.length >= 2 ? `<span class="m">${L('Nessun artista o produttore con questo nome.', 'No artist or producer with this name.')}</span>` : '');
+}
+function chartText() {
+  return chartTitle(C.who != null ? D.P.get(C.who) : null) + '\n' + S.chart.map(({ r, t }, i) =>
+    `${i + 1}. ${names(t.artists) || unkArtist()} – ${t.title} (${t.year || noYear()}) · ${r.name} riddim${r.year && r.year !== t.year ? ' (' + r.year + ')' : ''}`).join('\n');
+}
+function bindChart() {
+  const f = $('#c-form');
+  f.addEventListener('submit', e => e.preventDefault());
+  f.addEventListener('click', e => {
+    const b = e.target.closest('[data-n],[data-who]');
+    if (!b) return;
+    if (b.dataset.n) C.n = +b.dataset.n;
+    else { C.who = +b.dataset.who; $('#c-who').value = (D.P.get(C.who) || {}).name || ''; $('#c-whosug').innerHTML = ''; $('#c-who').blur(); }
+    writeChart(); renderChart();
+  });
+  let deb;
+  f.addEventListener('input', e => {
+    const id = e.target.id;
+    if (id === 'c-who') {
+      const who = C.who != null ? D.P.get(C.who) : null;
+      if (who && e.target.value !== who.name) { C.who = null; renderChart(); }
+      clearTimeout(deb); deb = setTimeout(renderWho, 150);
+      return;
+    }
+    C.style = $('#c-style').value; C.scene = $('#c-scene').value; C.crit = $('#c-crit').value; C.pick = $('#c-pick').value; C.fam = $('#c-fam').checked;
+    C.per = $('#c-per').value; C.from = $('#c-from').value.trim(); C.to = $('#c-to').value.trim();
+    writeChart();
+    if (id === 'c-from' || id === 'c-to') { clearTimeout(deb); deb = setTimeout(renderChart, 300); } else renderChart();
+  });
+  $('#c-who').addEventListener('keydown', e => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const b = $('#c-whosug [data-who]');
+    if (b) b.click();
+  });
+  $('#c-list').addEventListener('click', e => {
+    const b = e.target.closest('[data-change]');
+    if (!b) return;
+    const r = D.rById.get(+b.dataset.change);
+    const tr = b.closest('tr');
+    b.outerHTML = pickSelect(r, +tr.dataset.t);
+    $('select[data-pick]', tr).focus();
+  });
+  $('#c-list').addEventListener('change', e => {
+    const sel = e.target.closest('select[data-pick]');
+    if (!sel) return;
+    const rid = +sel.dataset.pick;
+    if (sel.value) U.pick[rid] = +sel.value; else delete U.pick[rid];
+    saveUser(); renderChart();
+    toast(sel.value ? L('Brano salvato: lo ritrovi in tutte le classifiche', 'Tune saved: you will find it in every chart') : L('Torno alla scelta automatica', 'Back to the automatic choice'), 2400);
+  });
+  $('#c-play').addEventListener('click', () => { if (S.chart.length) { P.q = S.chart.map(x => x.t.id); playAt(0); } });
+  $('#c-copy').addEventListener('click', () => copyText(chartText(), L('Classifica copiata negli appunti', 'Chart copied to the clipboard')));
+  $('#c-save').addEventListener('click', () => {
+    if (!S.chart.length) return;
+    const name = chartTitle(C.who != null ? D.P.get(C.who) : null) + ' · ' + ($('#c-crit option:checked') || {}).textContent;
+    const s = { id: 's' + Date.now(), name, items: S.chart.map(x => x.t.id) };
+    U.sets.list.push(s); U.sets.cur = s.id; saveUser();
+    toast(L(`Creato il set «${esc(name)}» con ${plur(s.items.length, 'brano', 'brani')}: ora è il set attivo, il tasto + aggiunge lì. <a href="#set">Apri il set</a>`, `Set “${esc(name)}” created with ${plur(s.items.length, 'brano', 'brani')}: it is now the active set, the + button adds there. <a href="#set">Open the set</a>`), 7000);
+    renderChart();
+  });
+}
+function initChart() {
+  const counts = {};
+  for (const r of D.R) if (!r.unnamed) counts[r.style] = (counts[r.style] || 0) + 1;
+  $('#c-style').innerHTML = `<option value="">${L('Tutti i generi', 'All genres')}</option>` + Object.keys(D.meta.styles).filter(s => counts[s]).map(s => `<option value="${s}">${esc(styleName(s))}</option>`).join('');
+  const sc = new Set(D.R.map(r => r.scene));
+  $('#c-scene').innerHTML = `<option value="">${L('Tutte', 'All')}</option>` + Object.keys(D.meta.scenes).filter(s => sc.has(s)).map(s => `<option value="${s}">${esc(sceneName(s))}</option>`).join('');
+  if (![30, 50, 100].includes(C.n)) C.n = 50;
+  if (C.style && !counts[C.style]) C.style = '';
+  writeChart();
+}
+
+/* ---------- fonti ---------- */
+// numeri grandi in forma breve per la colonna delle classifiche: 1,2 mln, 843 mila
+const short = n => n >= 999500 ? dec((Math.round(n / 1e5) / 10).toFixed(1).replace(/\.0$/, '')) + L(' mln', 'M') : n >= 1e4 ? Math.round(n / 1e3) + L(' mila', 'K') : fmt(n);
+const longDate = d => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(d || ''); return m ? new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString(loc(), { day: 'numeric', month: 'long', year: 'numeric' }) : d; };
+function renderFonti() {
+  const m = D.meta;
+  const st = {};
+  const byYear = {};
+  D.R.forEach(r => { st[r.styleAuto] = (st[r.styleAuto] || 0) + 1; if (r.year) byYear[r.year] = (byYear[r.year] || 0) + 1; });
+  const o = m.online || {};
+  $('#fonti-body').innerHTML = LANG === 'en' ? aboutEn(m, o, st, byYear) : `
+    <p class="lead">Riddimario raccoglie ${fmt(m.counts.riddims)} riddim e ${fmt(m.counts.tunes)} brani, aggiornati al ${esc(longDate(m.built))}. I dati vengono dal database <a href="https://riddim-id.com" target="_blank" rel="noopener">Riddim-ID</a>, consultato tramite la sua API pubblica, che ne consente l'uso non commerciale citando la fonte.</p>
+    <h2>Le parole del sound system</h2>
+    <dl class="gloss">
+      <div><dt>Riddim</dt><dd>La base strumentale di un brano, cioè soprattutto basso e batteria. In Giamaica la stessa base viene usata da molti cantanti: è l'idea su cui è costruito questo archivio.</dd></div>
+      <div><dt>Version</dt><dd>Il lato B dei 45 giri: la base senza la voce, o quasi. Era ciò che serviva ai deejay per parlarci sopra.</dd></div>
+      <div><dt>Dub</dt><dd>La version rielaborata al mixer con eco, riverbero e strumenti che entrano ed escono. King Tubby ne è il maestro riconosciuto.</dd></div>
+      <div><dt>Deejay e selector</dt><dd>In Giamaica il deejay è chi parla o canta sul riddim, il toasting; chi sceglie e mette i dischi è il selector.</dd></div>
+      <div><dt>Sound system</dt><dd>L'impianto, la squadra che lo porta in giro e la serata stessa. È lì che i riddim si provano davanti al pubblico.</dd></div>
+      <div><dt>Juggling</dt><dd>Mettere di seguito brani diversi sullo stesso riddim, senza fermare il ballo.</dd></div>
+      <div><dt>Dubplate</dt><dd>Un'incisione unica, fatta apposta per un sound system, spesso con il suo nome nel testo.</dd></div>
+      <div><dt>Relick</dt><dd>Un riddim già noto risuonato da capo in studio.</dd></div>
+    </dl>
+    <p>I colori del sito vengono da qui: rosso, oro e verde sono i colori della bandiera etiope, che il movimento rastafari ha fatto propri insieme al Leone di Giuda, simbolo dell'imperatore Hailé Selassié. Verde, oro e nero sono quelli della bandiera giamaicana. I dischi hanno il foro largo dei 45 giri giamaicani, con l'etichetta del colore del genere.</p>
+    <figure class="lionfig"><img src="img/leone.webp" width="900" height="872" loading="lazy" alt=""><figcaption>Il Leone di Giuda di queste pagine è una statua che si trova ad Addis Abeba. L'iscrizione sul basamento dice che fu donata a Tafari Makonnen, il futuro Hailé Selassié, per la sua incoronazione, dalla Compagnia della ferrovia franco-etiopica. Da Ras Tafari viene il nome del movimento.</figcaption></figure>
+    <h2>Da dove vengono i dati</h2>
+    <p>Riddim-ID nasce nel 2010 dalle raccolte storiche di Pupa Vlado (circa 34.000 brani, sito reggae-riddims.com, fino al 2003) e dal Camphouse Riddim Index di Robert Camphouse (altri 12.000 brani). Da allora è aggiornato e verificato su più fonti: i libri <i>Rhythm Wise</i> di Ray Hurford e Jean Scrivener, <i>Never Grow Old</i> di Rob Chapman sullo Studio One, Discogs, Reggaeville, Jamaica Gleaner e decine di negozi e archivi specializzati.</p>
+    <p>Altri archivi controllati: Riddimguide (4.878 riddim, 57.875 brani) si basa sulle stesse raccolte ed è più piccolo; RiddimsWorld dichiara 24.366 riddim ma non consente l'accesso automatico ai dati, quindi non è stato usato.</p>
+    <h2>Attribuzioni verificate</h2>
+    <p>Ogni brano è assegnato al suo riddim da Riddim-ID. Riddimario confronta queste attribuzioni con due fonti indipendenti: i dischi intitolati a un riddim schedati da MusicBrainz e l'analisi audio di AcousticBrainz, che misura se tempo, note e accordi di un brano somigliano a quelli degli altri sullo stesso riddim.${m.online && m.online.links_ok ? ` Finora ${fmt(m.online.links_ok)} brani sono confermati.${m.online.links_fixed ? ` ${plur(m.online.links_fixed, 'attribuzione è stata corretta', 'attribuzioni sono state corrette')}.` : ' Dove il confronto è possibile non è emerso nessun errore certo.'} ${plur(m.online.links_doubt, 'brano è segnato', 'brani sono segnati')} «da verificare», quasi sempre perché lo stesso disco è schedato su due riddim diversi. Per tutti gli altri non esiste ancora una seconda fonte.` : ''} Se trovi un errore, spunta «Correggi i riddim» nella scheda e sposta il brano: la correzione resta nel tuo browser e nella copia dei tuoi dati.</p>
+    <h2>Copertura</h2>
+    <p>La copertura è ottima dagli anni Sessanta alla fine degli anni Duemila. Dal 2011 in poi l'archivio è più rado: ci sono i riddim più importanti ma non tutte le uscite digitali minori (riddim schedati: ${[2005, 2010, 2011, 2015, 2020, 2024].map(y => fmt(byYear[y] || 0) + ' nel ' + y).join(', ')}). Sono compresi anche i riddim precedenti al 1960 (mento, calypso e R&B giamaicano) e i riddim soca dei Caraibi.</p>
+    <h2>Come è stimato il genere</h2>
+    <p>La fonte non indica il genere, quindi Riddimario lo ricava da dati verificabili, e lo segna sempre come stima:</p>
+    <table><tr><th>Anno del riddim</th><th>Genere</th></tr>
+      <tr><td>fino al 1959</td><td>Mento, calypso e R&amp;B</td></tr><tr><td>1960–1965</td><td>Ska</td></tr><tr><td>1966–1968</td><td>Rocksteady</td></tr><tr><td>1969–1972</td><td>Early reggae</td></tr>
+      <tr><td>1973–1979</td><td>Roots reggae (lovers rock quando lo incidono soprattutto cantanti lovers)</td></tr>
+      <tr><td>1980–1984</td><td>Early dancehall, oppure roots se lo incidono soprattutto cantanti roots</td></tr>
+      <tr><td>1985–1994</td><td>Digital e ragga, oppure one drop e nu roots</td></tr>
+      <tr><td>dal 1995</td><td>Dancehall oppure one drop e nu roots</td></tr>
+      <tr><td>dal 1975</td><td>Soca, se lo incidono soprattutto artisti di Trinidad, Barbados e delle altre isole della soca</td></tr></table>
+    <p>Per gli anni dal 1980 conta chi ci canta sopra: un gruppo di circa 350 artisti di riferimento (da Yellowman a Vybz Kartel per il dancehall, da Burning Spear a Chronixx per il roots) dà la direzione, che poi si estende a tutti gli altri artisti attraverso i riddim che hanno in comune. Il paese di artisti e produttori indica la scena (Giamaica, Regno Unito, Europa, altri Caraibi). Un riddim caraibico è stimato soca solo se lo incidono soprattutto artisti dei paesi della soca e non cantanti reggae: Trinidad e le Isole Vergini hanno anche una scena reggae (Jah Bami, Midnite), e quei riddim restano reggae. Il lovers rock compare in pochi riddim: è quasi sempre fatto di brani originali, non di basi condivise, e la fonte ne raccoglie poco. L'affidabilità della stima è indicata in ogni scheda; puoi correggere il genere dal menu nella scheda, e la correzione resta salvata nel tuo browser.</p>
+    <p>Conteggio attuale: ${Object.keys(m.styles).filter(s => st[s]).map(s => `${esc(styleName(s))} ${fmt(st[s])}`).join(', ')}.</p>
+    <h2>Riddim madre, versioni e famiglie</h2>
+    <p>Un riddim rifatto in studio (relick) è una «versione» del riddim madre: Riddim-ID le collega, e Riddimario le raggruppa in famiglie. Lo Sleng Teng, per esempio, ha 26 versioni e oltre 600 brani in tutto. Con il filtro «Solo riddim madre» l'elenco conta i brani di tutta la famiglia.</p>
+    <h2>Classifiche</h2>
+    <p>Le classifiche ordinano i riddim con dati misurabili, senza giudizi: <b>più incisi</b> conta i brani incisi sul riddim; <b>incisi più a lungo</b> conta gli anni diversi in cui qualcuno ci ha inciso sopra, e così le compilation uscite tutte nello stesso anno scendono; <b>più rifatti</b> conta le versioni del riddim madre; <b>più ascoltati</b> somma gli ascolti online dei suoi brani (vedi sotto). Per gli anni dal 2011 in poi, dove l'archivio è più rado, sono indicative. Il brano proposto per ogni riddim è l'originale, cioè la prima incisione (o quella segnata come originale dalla fonte), oppure il più ascoltato online, come scegli tu: il più ascoltato a volte è una cover fuori dal reggae; con «Cambia brano» puoi fissare il tuo.</p>
+    <h2>Ascolti, BPM e tonalità</h2>
+    <p>Gli ascolti vengono da <a href="https://listenbrainz.org" target="_blank" rel="noopener">ListenBrainz</a>, l'archivio aperto della fondazione MetaBrainz che registra cosa ascoltano i suoi utenti da Spotify, dai lettori musicali e da altri servizi. Per ogni brano Riddimario somma gli ascolti delle sue edizioni (album, singolo, ristampe), escluse le versioni remix, live e dub. È un campione: dice cosa si ascolta oggi in digitale, non cosa vendeva in Giamaica negli anni Settanta, e i dischi mai ristampati restano indietro. Pesano molto i successi internazionali (Bob Marley, Sean Paul, Rihanna) e, poiché il pubblico di ListenBrainz è soprattutto europeo, anche artisti come Gentleman e Seeed. Gli ascolti di un brano comprendono le reincisioni dello stesso artista con lo stesso titolo. Le classifiche giamaicane e inglesi di quegli anni non esistono in forma di dati consultabili.</p>
+    <p>BPM e tonalità vengono da <a href="https://acousticbrainz.org" target="_blank" rel="noopener">AcousticBrainz</a>, il progetto dell'Universitat Pompeu Fabra e di MetaBrainz che dal 2014 al 2022 ha raccolto milioni di analisi audio, pubblicate come dati liberi (licenza CC0). I brani di un riddim condividono basso e accordi: per questo la tonalità è calcolata sull'insieme dei brani, sommando le note e gli accordi misurati in ognuno, e non brano per brano. Il BPM è il valore attorno a cui si raccolgono più brani, riportato alla fascia tipica del genere (76 e non 152 per un roots). Il valore che scrivi tu nella scheda prevale sempre.</p>
+    ${m.online && m.online.gs_tunes ? `<p>Dove AcousticBrainz non arriva, il BPM di ${fmt(m.online.gs_tunes)} brani viene da <a href="https://getsongbpm.com" target="_blank" rel="noopener">GetSongBPM</a> (licenza <a href="https://creativecommons.org/licenses/by/4.0/deed.it" target="_blank" rel="noopener">CC BY 4.0</a>), riportato alla fascia tipica del genere. A volte GetSongBPM misura un'altra incisione, per esempio quella dell'album invece del 45 giri. Per questo ogni valore è confrontato con i brani dello stesso riddim usciti entro due anni: ${fmt(m.online.gs_dropped)} non concordavano e sono stati scartati, ${fmt(m.online.gs_unsure)} non hanno un termine di confronto e portano un punto di domanda. Le sue tonalità coincidono con le nostre solo in tre casi su dieci: sono indicate come probabili quando almeno due brani del riddim concordano, altrimenti come incerte, e non contano nei mix.</p>` : ''}
+    <p>I brani mai analizzati mostrano una <b>stima</b>: il tempo degli altri brani dello stesso riddim usciti entro due anni, se almeno sei su dieci concordano. In una prova su 4.078 brani già misurati la stima del BPM era giusta nell'84% dei casi. Dove non ci sono brani vicini o i tempi non concordano, il dato resta vuoto.</p>
+    ${m.online && m.online.key_levels ? `<p>Per sapere quanto fidarsi, i brani di ogni riddim sono stati divisi in due metà e la tonalità calcolata su ciascuna: dove il risultato è netto le due metà concordano almeno sette volte su dieci, ed è la tonalità che la scheda chiama affidabile (${fmt(m.online.key_levels[3])} riddim). Per altri ${fmt(m.online.key_levels[2])} è probabile, per ${fmt(m.online.key_levels[1])} incerta e per ${fmt(m.online.key_levels[0])} viene da un solo brano. Tra i riddim compatibili entrano solo le tonalità affidabili. I riddim più longevi sono stati risuonati in tonalità e tempi diversi: lì un solo valore non può valere per tutti i brani.</p>` : ''}
+    <p>Quando nessun archivio ha analizzato un brano, Riddimario lo misura mentre ascolti la sua anteprima di Apple Music: restano salvati nel tuo browser solo BPM e tonalità, preceduti dal segno ≈. In una prova su 133 brani il BPM era giusto in 9 casi su 10 e la tonalità in poco più di 6 su 10: per questo la tonalità è segnata con «?» e conta per il mix quando almeno due brani dello stesso riddim concordano. Su iPhone e Safari il browser non lo permette. Dalla pagina Libreria puoi misurare anche i tuoi file senza BPM o tonalità nei tag.</p>
+    <p>Per collegare i brani a questi archivi Riddimario confronta artista e titolo con <a href="https://musicbrainz.org" target="_blank" rel="noopener">MusicBrainz</a>, comprese le grafie alternative degli artisti. Se lo stesso artista ha inciso lo stesso titolo su riddim diversi, e non su versioni dello stesso riddim, BPM e tonalità di quel brano non vengono usati, e gli ascolti vanno a uno dei due solo se il titolo o gli artisti dicono quale: altrimenti non vanno a nessuno.${m.online ? ` Copertura al ${esc(longDate(m.online.built))}: ascolti per ${fmt(m.online.tunes_with_listens)} brani e ${fmt(m.online.riddims_with_listens)} riddim, BPM per ${fmt(m.online.riddims_with_bpm)} riddim, tonalità per ${fmt(m.online.riddims_with_key)}.` : ''}</p>
+    <p>Deezer pubblica un indice di popolarità per brano, ma le sue condizioni d'uso vietano di salvarne i dati in un archivio: per questo non è usata per gli ascolti. Non è usata nemmeno per le anteprime, che ammette solo dal proprio lettore.</p>
+    <h2>Ascolto</h2>
+    <p>Il tasto play suona prima i tuoi file, se hai collegato la libreria; altrimenti cerca un'anteprima di 30 secondi nel catalogo Apple Music. Accetta solo la stessa incisione, con titolo e artista uguali e senza remix o versioni dal vivo, e preferisce il disco intitolato al riddim; il lettore scrive da quale disco viene. Spotify, YouTube e SoundCloud non sono interrogati perché richiedono una chiave personale. Per ogni brano c'è anche la ricerca su YouTube. I tuoi file non lasciano mai il tuo dispositivo.</p>
+    <h2>Le tue aggiunte</h2>
+    <p>BPM, tonalità, preferiti, set e correzioni di riddim e genere sono salvati in questo browser. Dalla pagina Libreria puoi farne una copia e ripristinarla altrove.</p>
+    <h2>Immagini</h2>
+    <p>Il sound system in apertura è un'illustrazione generata con Canva. Le altre immagini sono fotografie a licenza libera, rielaborate come stampe serigrafiche. Leone di Giuda: <a href="https://commons.wikimedia.org/w/index.php?curid=21918840" target="_blank" rel="noopener">A. Davey</a> (<a href="https://creativecommons.org/licenses/by/2.0/" target="_blank" rel="noopener">CC BY 2.0</a>). Giradischi: <a href="https://commons.wikimedia.org/wiki/File:Plattenspieler_Technics_SL-1200MK2.jpg" target="_blank" rel="noopener">Fst76</a> (<a href="https://creativecommons.org/licenses/by/3.0/" target="_blank" rel="noopener">CC BY 3.0</a>). Due piatti e mixer: <a href="https://commons.wikimedia.org/wiki/File:Turntables_and_mixer.jpg" target="_blank" rel="noopener">Baskoner</a> (<a href="https://creativecommons.org/licenses/by/3.0/" target="_blank" rel="noopener">CC BY 3.0</a>). Microfono e dischi: rawpixel (CC0). Banco di missaggio: Pixel.la (CC0).</p>
+    <h2>Privacy</h2>
+    <p>Riddimario non ha account, cookie o strumenti di tracciamento. Il sito è ospitato da GitHub Pages; i caratteri tipografici arrivano da Google Fonts; quando premi play su un brano che non hai in libreria, il titolo e l'artista vengono cercati nel catalogo Apple. Questi servizi ricevono il tuo indirizzo IP, come ogni sito che visiti.</p>`;
+}
+
+// la stessa pagina in inglese
+function aboutEn(m, o, st, byYear) {
+  const a = (u, t) => `<a href="${u}" target="_blank" rel="noopener">${t}</a>`;
+  return `
+    <p class="lead">Riddimario brings together ${fmt(m.counts.riddims)} riddims and ${fmt(m.counts.tunes)} tunes, updated on ${esc(longDate(m.built))}. The data comes from the ${a('https://riddim-id.com', 'Riddim-ID')} database through its public API, which allows non-commercial use as long as the source is credited.</p>
+    <h2>Sound system words</h2>
+    <dl class="gloss">
+      <div><dt>Riddim</dt><dd>The instrumental backing of a tune, mostly bass and drums. In Jamaica many singers use the same one: that is the idea this archive is built on.</dd></div>
+      <div><dt>Version</dt><dd>The B-side of a 45: the backing without the vocal, or nearly so. It gave deejays something to talk over.</dd></div>
+      <div><dt>Dub</dt><dd>The version reworked at the mixing desk with echo, reverb and instruments dropping in and out. King Tubby is its acknowledged master.</dd></div>
+      <div><dt>Deejay and selector</dt><dd>In Jamaica the deejay is the one who talks or sings over the riddim, known as toasting; the person who picks and plays the records is the selector.</dd></div>
+      <div><dt>Sound system</dt><dd>The equipment, the crew that runs it and the dance itself. It is where riddims are tried out in front of a crowd.</dd></div>
+      <div><dt>Juggling</dt><dd>Playing different tunes on the same riddim back to back, without stopping the dance.</dd></div>
+      <div><dt>Dubplate</dt><dd>A one-off recording made for a particular sound system, often with its name in the lyrics.</dd></div>
+      <div><dt>Relick</dt><dd>A known riddim played again from scratch in the studio.</dd></div>
+    </dl>
+    <p>The colours of the site come from here: red, gold and green are the colours of the Ethiopian flag, which the Rastafari movement took as its own together with the Lion of Judah, the symbol of Emperor Haile Selassie. Green, gold and black are those of the Jamaican flag. The records have the wide centre hole of Jamaican 45s, with a label in the colour of the genre.</p>
+    <figure class="lionfig"><img src="img/leone.webp" width="900" height="872" loading="lazy" alt=""><figcaption>The Lion of Judah on these pages is a statue in Addis Ababa. The inscription on its base says it was given to Tafari Makonnen, the future Haile Selassie, for his coronation by the Franco-Ethiopian Railway Company. The movement takes its name from Ras Tafari.</figcaption></figure>
+    <h2>Where the data comes from</h2>
+    <p>Riddim-ID was born in 2010 from the historic collections of Pupa Vlado (about 34,000 tunes, from the reggae-riddims.com site, up to 2003) and the Camphouse Riddim Index by Robert Camphouse (another 12,000 tunes). Since then it has been updated and checked against several sources: the books <i>Rhythm Wise</i> by Ray Hurford and Jean Scrivener and <i>Never Grow Old</i> by Rob Chapman on Studio One, Discogs, Reggaeville, the Jamaica Gleaner and dozens of specialist shops and archives.</p>
+    <p>Other archives considered: Riddimguide (4,878 riddims, 57,875 tunes) is based on the same collections and is smaller; RiddimsWorld lists 24,366 riddims but does not allow automated access to its data, so it was not used.</p>
+    <h2>Checked credits</h2>
+    <p>Riddim-ID assigns each tune to its riddim. Riddimario compares these credits with two independent sources: records named after a riddim in MusicBrainz, and the AcousticBrainz audio analysis, which measures whether the tempo, notes and chords of a tune resemble those of the others on the same riddim.${o.links_ok ? ` So far ${fmt(o.links_ok)} tunes are confirmed.${o.links_fixed ? ` ${plur(o.links_fixed, 'attribuzione è stata corretta')}.` : ' Where a comparison is possible, no definite error has emerged.'} ${plur(o.links_doubt, 'brano è segnato')} “to be checked”, almost always because the same record is filed under two different riddims. For all the others there is no second source yet.` : ''} If you find a mistake, tick “Correct riddims” on the riddim page and move the tune: the correction stays in your browser and in the copy of your data.</p>
+    <h2>Coverage</h2>
+    <p>Coverage is excellent from the 1960s to the end of the 2000s. From 2011 onwards the archive is thinner: the most important riddims are there, but not every minor digital release (riddims listed: ${[2005, 2010, 2011, 2015, 2020, 2024].map(y => fmt(byYear[y] || 0) + ' in ' + y).join(', ')}). Riddims from before 1960 (mento, calypso and Jamaican R&amp;B) and Caribbean soca riddims are included too.</p>
+    <h2>How the genre is estimated</h2>
+    <p>The source does not state the genre, so Riddimario works it out from verifiable data, and always marks it as an estimate:</p>
+    <table><tr><th>Year of the riddim</th><th>Genre</th></tr>
+      <tr><td>up to 1959</td><td>Mento, calypso and R&amp;B</td></tr><tr><td>1960–1965</td><td>Ska</td></tr><tr><td>1966–1968</td><td>Rocksteady</td></tr><tr><td>1969–1972</td><td>Early reggae</td></tr>
+      <tr><td>1973–1979</td><td>Roots reggae (lovers rock when it is mostly recorded by lovers singers)</td></tr>
+      <tr><td>1980–1984</td><td>Early dancehall, or roots if it is mostly recorded by roots singers</td></tr>
+      <tr><td>1985–1994</td><td>Digital and ragga, or one drop and new roots</td></tr>
+      <tr><td>since 1995</td><td>Dancehall, or one drop and new roots</td></tr>
+      <tr><td>since 1975</td><td>Soca, if it is mostly recorded by artists from Trinidad, Barbados and the other soca islands</td></tr></table>
+    <p>From 1980 on, what counts is who sings on it: a group of about 350 reference artists (from Yellowman to Vybz Kartel for dancehall, from Burning Spear to Chronixx for roots) sets the direction, which then spreads to all the other artists through the riddims they share. The country of artists and producers gives the scene (Jamaica, United Kingdom, Europe, other Caribbean). A Caribbean riddim is estimated as soca only if it is mostly recorded by artists from soca countries and not by reggae singers: Trinidad and the Virgin Islands also have a reggae scene (Jah Bami, Midnite), and those riddims stay reggae. Lovers rock appears on few riddims: it is almost always made of original songs rather than shared backings, and the source holds little of it. How reliable the estimate is appears on every page; you can correct the genre from the menu there, and your correction is saved in your browser.</p>
+    <p>Current count: ${Object.keys(m.styles).filter(s => st[s]).map(s => `${esc(styleName(s))} ${fmt(st[s])}`).join(', ')}.</p>
+    <h2>Original riddims, versions and families</h2>
+    <p>A riddim played again in the studio (a relick) is a “version” of the original riddim: Riddim-ID links them, and Riddimario groups them into families. Sleng Teng, for example, has 26 versions and over 600 tunes in all. With the “Original riddims only” filter the list counts the tunes of the whole family.</p>
+    <h2>Charts</h2>
+    <p>The charts rank riddims by measurable data, without judgements: <b>most recorded</b> counts the tunes cut on the riddim; <b>longest running</b> counts the different years in which someone recorded on it, so compilations released all in one year drop down; <b>most re-played</b> counts the versions of the original riddim; <b>most listened to</b> adds up the online plays of its tunes (see below). For the years from 2011 on, where the archive is thinner, they are only indicative. The tune suggested for each riddim is the original, that is the first recording (or the one the source marks as original), or the most played online, as you choose: the most played is sometimes a cover from outside reggae; with “Change tune” you can set your own.</p>
+    <h2>Plays, BPM and keys</h2>
+    <p>Plays come from ${a('https://listenbrainz.org', 'ListenBrainz')}, the open archive of the MetaBrainz Foundation that records what its users listen to on Spotify, music players and other services. For each tune Riddimario adds up the plays of its editions (album, single, reissues), leaving out remixes, live and dub versions. It is a sample: it tells you what people listen to digitally today, not what was selling in Jamaica in the seventies, and records that were never reissued fall behind. International hits weigh heavily (Bob Marley, Sean Paul, Rihanna) and, since the ListenBrainz audience is mostly European, so do artists like Gentleman and Seeed. The plays of a tune include re-recordings by the same artist with the same title. The Jamaican and British charts of those years do not exist as searchable data.</p>
+    <p>BPM and keys come from ${a('https://acousticbrainz.org', 'AcousticBrainz')}, the project by Universitat Pompeu Fabra and MetaBrainz that collected millions of audio analyses between 2014 and 2022, released as open data (CC0 licence). The tunes on a riddim share bass and chords: that is why the key is worked out on all the tunes together, adding up the notes and chords measured in each one, rather than tune by tune. The BPM is the value most tunes gather around, brought into the typical range of the genre (76 rather than 152 for a roots tune). The value you type in yourself always wins.</p>
+    ${o.gs_tunes ? `<p>Where AcousticBrainz has nothing, the BPM of ${fmt(o.gs_tunes)} tunes comes from ${a('https://getsongbpm.com', 'GetSongBPM')} (${a('https://creativecommons.org/licenses/by/4.0/', 'CC BY 4.0')} licence), brought into the typical range of the genre. GetSongBPM sometimes measures a different recording, for example the album cut instead of the 45. So each value is compared with the tunes on the same riddim released within two years: ${fmt(o.gs_dropped)} did not agree and were discarded, ${fmt(o.gs_unsure)} have nothing to be compared with and carry a question mark. Its keys match ours only three times out of ten: they are shown as likely when at least two tunes on the riddim agree, otherwise as uncertain, and they do not count for mixing.</p>` : ''}
+    <p>Tunes that were never analysed show an <b>estimate</b>: the tempo of the other tunes on the same riddim released within two years, if at least six out of ten agree. In a test on 4,078 tunes already measured, the BPM estimate was right 84% of the time. Where there are no tunes close enough, or the tempos disagree, the value is left blank.</p>
+    ${o.key_levels ? `<p>To find out how far to trust them, the tunes of each riddim were split into two halves and the key worked out on each: where the result is clear the two halves agree at least seven times out of ten, and that is the key the page calls reliable (${fmt(o.key_levels[3])} riddims). For another ${fmt(o.key_levels[2])} it is likely, for ${fmt(o.key_levels[1])} uncertain, and for ${fmt(o.key_levels[0])} it comes from a single tune. Only reliable keys are used to find compatible riddims. The longest-lived riddims have been played again in different keys and tempos: no single value can hold for all their tunes.</p>` : ''}
+    <p>When no archive has analysed a tune, Riddimario measures it while you listen to its Apple Music preview: only BPM and key are saved in your browser, marked with ≈. In a test on 133 tunes the BPM was right 9 times out of 10 and the key a little over 6 out of 10: that is why the key carries a “?” and counts for mixing only when at least two tunes on the same riddim agree. On iPhone and Safari the browser does not allow it. From the Library page you can also measure your own files that have no BPM or key in their tags.</p>
+    <p>To link tunes to these archives Riddimario compares artist and title with ${a('https://musicbrainz.org', 'MusicBrainz')}, including alternative spellings of artist names. If the same artist recorded the same title on different riddims, and not on versions of the same one, the BPM and key of that tune are not used, and its plays go to one of the two only if the title or the artists tell which: otherwise they go to neither.${m.online ? ` Coverage on ${esc(longDate(o.built))}: plays for ${fmt(o.tunes_with_listens)} tunes and ${fmt(o.riddims_with_listens)} riddims, BPM for ${fmt(o.riddims_with_bpm)} riddims, keys for ${fmt(o.riddims_with_key)}.` : ''}</p>
+    <p>Deezer publishes a popularity index for each tune, but its terms do not allow storing the data in an archive: so it is not used for plays. Nor is it used for previews, which it allows only in its own player.</p>
+    <h2>Listening</h2>
+    <p>The play button starts with your own files, if you have connected your library; otherwise it looks for a 30-second preview in the Apple Music catalogue. It only accepts the same recording, with matching title and artist and no remixes or live versions, and prefers the record named after the riddim; the player tells you which record it comes from. Spotify, YouTube and SoundCloud are not queried because they require a personal key. Every tune also has a YouTube search. Your files never leave your device.</p>
+    <h2>What you add</h2>
+    <p>BPM, keys, favourites, sets and your corrections of riddims and genres are saved in this browser. From the Library page you can save a copy and restore it elsewhere.</p>
+    <h2>Images</h2>
+    <p>The sound system on the home page is an illustration generated with Canva. The other images are freely licensed photographs, reworked as screenprints. Lion of Judah: <a href="https://commons.wikimedia.org/w/index.php?curid=21918840" target="_blank" rel="noopener">A. Davey</a> (<a href="https://creativecommons.org/licenses/by/2.0/" target="_blank" rel="noopener">CC BY 2.0</a>). Turntable: <a href="https://commons.wikimedia.org/wiki/File:Plattenspieler_Technics_SL-1200MK2.jpg" target="_blank" rel="noopener">Fst76</a> (<a href="https://creativecommons.org/licenses/by/3.0/" target="_blank" rel="noopener">CC BY 3.0</a>). Two decks and mixer: <a href="https://commons.wikimedia.org/wiki/File:Turntables_and_mixer.jpg" target="_blank" rel="noopener">Baskoner</a> (<a href="https://creativecommons.org/licenses/by/3.0/" target="_blank" rel="noopener">CC BY 3.0</a>). Microphone and records: rawpixel (CC0). Mixing desk: Pixel.la (CC0).</p>
+    <h2>Privacy</h2>
+    <p>Riddimario has no accounts, cookies or tracking. The site is hosted on GitHub Pages; the typefaces come from Google Fonts; when you press play on a tune you do not have in your library, its title and artist are looked up in the Apple catalogue. These services receive your IP address, like any site you visit.</p>`;
+}
+
+/* ---------- navigazione ---------- */
+function setHeaderVar() { document.documentElement.style.setProperty('--hdr', document.querySelector('header').offsetHeight + 'px'); }
+addEventListener('resize', setHeaderVar);
+const VIEW_TITLE = { riddim: ['Riddim', 'Riddims'], artisti: ['Artisti', 'Artists'], classifiche: ['Classifiche', 'Charts'], set: ['Il mio set', 'My set'], libreria: ['Libreria', 'Library'], fonti: ['Fonti', 'About'] };
+const HOME_TITLE = () => 'Riddimario · ' + L('Archivio dei riddim reggae, dub e dancehall', 'The archive of reggae, dub and dancehall riddims');
+const viewTitle = v => v === 'riddim' ? HOME_TITLE() : `${L(...(VIEW_TITLE[v] || ['', '']))} · Riddimario`;
+function show(v) {
+  setHeaderVar();
+  document.title = viewTitle(v); // le schede lo sostituiscono con il proprio nome
+  if (S.view !== v) hideToast();
+  if (S.view && S.view !== v) scrollTo(0, 0);
+  S.view = v;
+  $$('.view').forEach(s => { s.hidden = s.id !== 'v-' + v; });
+  $$('#nav a').forEach(a => a.setAttribute('aria-current', a.dataset.v === v ? 'page' : 'false'));
+  if (v === 'set') renderSet();
+  if (v === 'libreria') renderLibrary();
+  if (v === 'fonti') renderFonti();
+  if (v === 'classifiche') renderChart();
+  if (v === 'artisti' && !S.aList.length) renderPeople();
+}
+// aperta una scheda: titolo della pagina, fuoco sul nome (per chi usa la tastiera o un lettore di schermo)
+// e, sul telefono dove la scheda prende il posto dell'elenco, si parte dall'alto
+function focusDetail(sel, suffix) {
+  const h1 = $(sel + ' h1');
+  if (!h1) return;
+  document.title = `${h1.textContent}${suffix} · Riddimario`;
+  if (matchMedia('(max-width:900px)').matches) {
+    const top = $(sel).getBoundingClientRect().top + scrollY - $('header').offsetHeight - 8;
+    scrollTo(0, Math.max(0, top));
+  }
+  try { h1.focus({ preventScroll: true }); } catch (e) { /* vecchi browser */ }
+}
+function route() {
+  let h = location.hash.slice(1);
+  try { h = decodeURIComponent(h); } catch (e) { /* indirizzo malformato: lo uso così com'è */ }
+  let m;
+  const prev = S.prevHash; S.prevHash = h;
+  S.backable = false;
+  if ((m = h.match(/^riddim-(\d+)$/))) { S.backable = prev === '' && S.view === 'riddim'; show('riddim'); openRiddim(+m[1]); focusDetail('#r-detail', ' riddim'); }
+  else if ((m = h.match(/^artista-(\d+)$/))) { S.backable = prev === 'artisti'; show('artisti'); openPerson(+m[1]); focusDetail('#a-detail', ''); }
+  else if ((m = h.match(/^classifiche(?:-artista-(\d+))?$/))) {
+    if (m[1] && D.P.has(+m[1])) {
+      Object.assign(C, { who: +m[1], style: '', per: '', from: '', to: '', scene: '' });
+      $('#c-who').value = D.P.get(C.who).name; $('#c-whosug').innerHTML = ''; writeChart();
+    }
+    show('classifiche');
+  }
+  else if (['artisti', 'set', 'libreria', 'fonti'].includes(h)) { show(h); if (h === 'artisti') { S.curP = null; openPerson(null); $$('#a-list a[aria-current="true"]').forEach(a => a.setAttribute('aria-current', 'false')); } }
+  else { show('riddim'); S.curR = null; openRiddim(null); }
+}
+
+/* ---------- apertura, suggerimenti di ricerca, lingua ---------- */
+function renderHero() {
+  const ys = D.R.map(r => r.year).filter(Boolean);
+  $('#hero-sub').textContent = L(`${fmt(D.R.length)} riddim e ${fmt(D.T.length)} brani dal ${Math.min(...ys)} a oggi. Cerca una base, scopri chi ci ha cantato, ascolta e prepara il set.`,
+    `${fmt(D.R.length)} riddims and ${fmt(D.T.length)} tunes from ${Math.min(...ys)} to today. Find a riddim, see who voiced it, listen and build your set.`);
+  const top = ['Real Rock', 'Sleng Teng', 'Stalag', 'Satta Massagana', 'Diwali'].map(n => D.R.filter(r => r.name === n).sort((a, b) => b.tunes - a.tunes)[0]).filter(Boolean);
+  $('#tryit').innerHTML = `<span>${L('Per cominciare:', 'Start with:')}</span> ` + top.map(r => `<a href="#riddim-${r.id}">${esc(r.name)}</a>`).join(' ');
+}
+const SUG = { i: -1 };
+function closeSug() { const b = $('#f-sug'), q = $('#f-q'); SUG.i = -1; b.hidden = true; b.innerHTML = ''; q.setAttribute('aria-expanded', 'false'); q.removeAttribute('aria-activedescendant'); }
+// prime corrispondenze mentre si scrive: riddim, artisti, brani. Invio senza sceglierne una mostra tutti i risultati
+function suggest() {
+  const q = norm($('#f-q').value), box = $('#f-sug');
+  if (q.length < 2) return closeSug();
+  const ws = qWords(q), rank = n => n === q ? 3 : n.startsWith(q) ? 2 : (' ' + n).includes(' ' + q) ? 1 : 0;
+  const best = (list, name, key, max, weight) => list.filter(x => name(x).includes(q) || hasAll(ws, name(x))).sort((a, b) => rank(key(b)) - rank(key(a)) || weight(b) - weight(a)).slice(0, max);
+  const rs = best(D.R.filter(r => !r.unnamed), r => r.n, r => r.nn, 5, r => r.tunes);
+  const ps = best([...D.P.values()].filter(p => p.nt + p.np > 0 && !p.name.startsWith('[')), p => p.n, p => p.n, 3, p => p.nt + p.np);
+  const ts = best(D.T, t => t.tn, t => t.tn, 4, t => (t.pop || 0) + (t.flags & 1 ? 1 : 0));
+  const row = (href, lead, name, sub) => `<li role="option" aria-selected="false" data-go="${href}">${lead}<span><b>${esc(name)}</b> <span class="m">${sub}</span></span></li>`;
+  const html = rs.map(r => row(`#riddim-${r.id}`, disc(r.style), r.name, `${L('riddim', 'riddim')} · ${r.year || noYear()} · ${plur(r.tunes, 'brano', 'brani')}`)).join('')
+    + ps.map(p => row(`#artista-${p.id}`, '<span class="who" aria-hidden="true"></span>', p.name, `${L('artista', 'artist')} · ${plur(p.nt + p.np, 'brano', 'brani')}`)).join('')
+    + ts.map(t => row(`#riddim-${t.riddim}`, '<span class="note" aria-hidden="true">♪</span>', t.title, `${esc(names(t.artists) || unkArtist())} · ${L('su', 'on')} ${rName(t.riddim)}`)).join('');
+  if (!html) return closeSug();
+  box.innerHTML = html + `<li role="option" aria-selected="false" data-go="" class="all">${L('Vedi tutti i risultati', 'See all results')} ↓</li>`;
+  $$('li', box).forEach((li, i) => { li.id = 'sg' + i; });
+  SUG.i = -1; box.hidden = false; $('#f-q').setAttribute('aria-expanded', 'true'); $('#f-q').removeAttribute('aria-activedescendant');
+}
+function moveSug(d) {
+  const it = $$('#f-sug li');
+  if (!it.length) return;
+  SUG.i = SUG.i < 0 && d < 0 ? it.length - 1 : (SUG.i + d + it.length) % it.length;
+  it.forEach((li, i) => li.setAttribute('aria-selected', String(i === SUG.i)));
+  $('#f-q').setAttribute('aria-activedescendant', it[SUG.i].id);
+  it[SUG.i].scrollIntoView({ block: 'nearest' });
+}
+function goResults() {
+  closeSug(); toList(); refresh();
+  $('#f-q').blur(); setTimeout(() => scrollToEl($('#r-count'), !matchMedia('(prefers-reduced-motion:reduce)').matches), 60);
+}
+function goSug(li) {
+  if (!li.dataset.go) return goResults();
+  // si va alla scheda scelta e la ricerca scritta a metà non resta come filtro dell'elenco
+  closeSug(); F.q = ''; writeFilters(); refresh(); $('#f-q').blur();
+  if (location.hash === li.dataset.go) route(); else location.hash = li.dataset.go;
+}
+// cambio di lingua senza ricaricare: la musica non si ferma e la pagina resta dov'è
+function setLang(k) {
+  if (k === LANG || !['it', 'en'].includes(k)) return;
+  LANG = k; store.set('lang', k);
+  if (/[?&]lang=/.test(location.search)) history.replaceState(null, '', location.pathname + location.hash);
+  applyLang(); hideToast(); closeSug();
+  const y = scrollY, keep = {};
+  for (const id of ['d-tq', 'd-tkind', 'd-tsort']) keep[id] = ($('#' + id) || {}).value;
+  const famOn = ($('#d-tfam') || {}).checked;
+  D.R.forEach(r => { if (r.un !== undefined) nameRiddim(r); });
+  renderHero(); renderLegend(); writeFilters(); initChart(); renderTimeline(); renderList(true); markToggle(); renderPeople();
+  if (!LIB_BUSY) { $('#l-status').textContent = ''; }
+  renderLibrary();
+  openRiddim(S.curR, true);
+  for (const id in keep) if ($('#' + id) && keep[id]) $('#' + id).value = keep[id];
+  if (famOn && $('#d-tfam')) $('#d-tfam').checked = true;
+  if (S.curR) renderTunes();
+  openPerson(S.curP, true);
+  show(S.view);
+  const h1 = S.view === 'riddim' && S.curR ? $('#r-detail h1') : S.view === 'artisti' && S.curP ? $('#a-detail h1') : null;
+  if (h1) document.title = `${h1.textContent}${S.view === 'riddim' ? ' riddim' : ''} · Riddimario`;
+  if (!$('#player').hidden) showPlayer(D.tById.get(P.q[P.pos]), P.src, P.tap);
+  setHeaderVar(); scrollTo(0, y);
+}
+async function shareRiddim(r) {
+  const url = location.href.split(/[?#]/)[0] + '#riddim-' + r.id, title = `${r.name} riddim · Riddimario`;
+  if (navigator.share && matchMedia('(pointer:coarse)').matches) { try { await navigator.share({ title, url }); return; } catch (e) { if (e && e.name === 'AbortError') return; } }
+  copyText(url, L('Link copiato: incollalo dove vuoi', 'Link copied: paste it anywhere'));
+}
+
+/* ---------- eventi ---------- */
+function bind() {
+  let deb;
+  $('#filters').addEventListener('input', () => { toList(); refresh(); });
+  $('#filters').addEventListener('change', e => { if (e.target.tagName === 'SELECT') toList(); });
+  $('#filters').addEventListener('submit', e => e.preventDefault());
+  $('#f-toggle').addEventListener('click', () => {
+    const open = $('#filters').classList.toggle('open');
+    $('#f-toggle').setAttribute('aria-expanded', String(open));
+  });
+  const fq = $('#f-q');
+  fq.addEventListener('input', () => { clearTimeout(deb); deb = setTimeout(() => { toList(); refresh(); if (document.activeElement === fq) suggest(); }, 160); });
+  // sul telefono: il campo sale in cima così i suggerimenti restano visibili sopra la tastiera
+  fq.addEventListener('focus', () => { if (narrow()) setTimeout(() => scrollToEl($('.search'), true), 300); if (fq.value) suggest(); });
+  fq.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== fq) closeSug(); }, 150));
+  fq.addEventListener('keydown', e => {
+    if (e.isComposing) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if ($('#f-sug').hidden) suggest(); moveSug(e.key === 'ArrowDown' ? 1 : -1); return; }
+    if (e.key === 'Escape' && !$('#f-sug').hidden) { e.preventDefault(); closeSug(); return; }
+    if (e.key !== 'Enter') return;
+    e.preventDefault(); clearTimeout(deb);
+    const li = SUG.i >= 0 && $$('#f-sug li')[SUG.i];
+    if (li) goSug(li); else goResults();
+  });
+  $('#f-sug').addEventListener('pointerdown', e => e.preventDefault()); // il campo non perde il fuoco prima del clic
+  $('#f-sug').addEventListener('click', e => { const li = e.target.closest('li'); if (li) { clearTimeout(deb); goSug(li); } });
+  $$('[data-lang]').forEach(b => b.addEventListener('click', () => setLang(b.dataset.lang)));
+  $('#f-styles').addEventListener('click', e => {
+    const b = e.target.closest('.chip');
+    if (!b) return;
+    const s = b.dataset.s;
+    if (s === '_fav') F.fav = !F.fav;
+    else F.styles = F.styles.includes(s) ? F.styles.filter(x => x !== s) : [...F.styles, s];
+    toList(); writeFilters(); refresh();
+  });
+  $('#f-reset').addEventListener('click', () => {
+    Object.assign(F, { q: '', where: 'all', from: '', to: '', scene: '', min: 1, sort: 'tunes', styles: [], fam: false, unnamed: false, own: false, fav: false, bmin: '', bmax: '', key: '', kmode: 'compat', kall: false });
+    toList(); writeFilters(); refresh();
+  });
+  $('#tl').addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    const y = b.dataset.y;
+    if (F.from === y && F.to === y) { F.from = ''; F.to = ''; } else { F.from = y; F.to = y; }
+    toList(); writeFilters(); refresh();
+    $('#r-count').scrollIntoView({ block: 'nearest' });
+  });
+  $('#r-more').addEventListener('click', () => { S.page += 300; renderList(true); });
+
+  document.addEventListener('click', async e => {
+    if (e.target.closest('[data-undo]')) {
+      const u = S.undo, s = u && U.sets.list.find(x => x.id === u.set);
+      if (s && !s.items.includes(u.id)) { s.items.splice(Math.min(u.i, s.items.length), 0, u.id); saveUser(); if (S.view === 'set') renderSet(); }
+      S.undo = null; hideToast(); return;
+    }
+    if (e.target.closest('#toast')) { hideToast(); return; }
+    if (e.target.closest('[data-clearyear]')) { F.from = ''; F.to = ''; writeFilters(); refresh(); return; }
+    const fx = e.target.closest('[data-fix]');
+    if (fx) { openFix(+fx.dataset.fix); return; }
+    const el = e.target.closest('[data-play],[data-add],[data-back],[data-sadd],[data-sp],[data-su],[data-sd],[data-sx],[data-qi]');
+    if (!el) return;
+    if (el.dataset.play) {
+      const tid = +el.dataset.play;
+      const row = el.closest('tbody');
+      const ids = row ? $$('tr[data-t]', row).map(tr => +tr.dataset.t) : [tid];
+      const start = Math.max(0, ids.indexOf(tid)), from = Math.max(0, start - 50);
+      P.q = ids.slice(from, from + 400); playAt(start - from);
+    } else if (el.dataset.add) {
+      const added = toggleInSet(+el.dataset.add);
+      el.classList.toggle('on', added); el.textContent = added ? '✓' : '+';
+      el.setAttribute('aria-pressed', String(added)); el.setAttribute('aria-label', setLabel(added));
+      toast(added ? `${L('Aggiunto a', 'Added to')} ${quot(esc(curSet().name))}` : L('Tolto dal set', 'Removed from the set'), 1800);
+    } else if (el.dataset.back !== undefined) {
+      if (S.backable) { history.back(); return; }
+      history.pushState(null, '', S.view === 'artisti' ? '#artisti' : '#');
+      if (S.view === 'artisti') { S.curP = null; openPerson(null); } else { S.curR = null; openRiddim(null); }
+    } else if (el.dataset.sadd) {
+      toggleInSet(+el.dataset.sadd); renderSet();
+    } else if (el.dataset.sp !== undefined) {
+      P.q = curSet().items.slice(); playAt(+el.dataset.sp);
+    } else if (el.dataset.su !== undefined || el.dataset.sd !== undefined) {
+      const it = curSet().items;
+      const i = +(el.dataset.su ?? el.dataset.sd), j = el.dataset.su !== undefined ? i - 1 : i + 1;
+      if (j >= 0 && j < it.length) {
+        [it[i], it[j]] = [it[j], it[i]]; saveUser(); renderSet();
+        const again = $(`#s-list [${el.dataset.su !== undefined ? 'data-su' : 'data-sd'}="${j}"]`) || $(`#s-list [data-sp="${j}"]`);
+        if (again) again.focus();
+      }
+    } else if (el.dataset.sx !== undefined) {
+      const s = curSet(), i = +el.dataset.sx, id = s.items[i], t = D.tById.get(id);
+      s.items.splice(i, 1); saveUser(); renderSet();
+      S.undo = { set: s.id, i, id };
+      toast(`${L(`Tolto ${t ? '«' + esc(t.title) + '»' : 'il brano'} dal set.`, `Removed ${t ? '“' + esc(t.title) + '”' : 'the tune'} from the set.`)} <button type="button" class="link" data-undo>${L('Annulla', 'Undo')}</button>`, 6000);
+    } else if (el.dataset.qi !== undefined) playAt(+el.dataset.qi);
+  });
+
+  // correzione del riddim di un brano
+  const applyFix = rid => {
+    const tid = +$('#fix').dataset.t, t = D.tById.get(tid), from = t.riddim;
+    if ($('#fix').close) $('#fix').close(); else $('#fix').removeAttribute('open');
+    moveTune(tid, rid);
+    toast(from === t.riddim ? L('Il brano è già su questo riddim.', 'The tune is already on this riddim.') : `${quot(esc(t.title))} ${L('ora è su', 'is now on')} <a href="#riddim-${t.riddim}">${rName(t.riddim)}</a>.`);
+    if (S.curR && S.view === 'riddim') { const y = scrollY; openRiddim(S.curR); scrollTo(0, y); }
+    if (S.view === 'artisti' && S.curP) openPerson(S.curP);
+    if (S.view === 'set') renderSet();
+    renderList(true);
+  };
+  $('#fix-q').addEventListener('input', e => fixList(fixSearch(e.target.value)));
+  $('#fix-q').addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
+  $('#fix-l').addEventListener('click', e => { const b = e.target.closest('[data-to]'); if (b) applyFix(+b.dataset.to); });
+  $('#fix-back').addEventListener('click', () => applyFix(0));
+
+  // scheda riddim
+  $('#r-detail').addEventListener('input', e => {
+    const id = e.target.id;
+    if (id === 'd-tfix') { S.fixing = e.target.checked; renderTunes(); }
+    if (id === 'd-tq' || id === 'd-tkind' || id === 'd-tsort' || id === 'd-tfam') renderTunes();
+    if (id === 'd-bpm' || id === 'd-key') {
+      const rid = S.curR;
+      const u = U.rk[rid] || {};
+      if (id === 'd-bpm') u.b = e.target.value.trim(); else u.k = e.target.value.trim();
+      if (u.b || u.k) U.rk[rid] = u; else delete U.rk[rid];
+      saveUser();
+      clearTimeout(bind.mixT); bind.mixT = setTimeout(() => {
+        if (S.curR !== rid) return;
+        const note = $('#r-detail .mix .note');
+        if (note) note.innerHTML = mixNote(riddimMix(rid), u);
+        renderCompat(rid); renderList(true);
+      }, 300);
+    }
+    if (id === 'd-style') {
+      const r = D.rById.get(S.curR);
+      if (e.target.value === r.styleAuto) delete U.styleFix[r.id]; else U.styleFix[r.id] = e.target.value;
+      r.style = e.target.value; saveUser(); renderLegend(); writeFilters(); renderTimeline(); renderList(true);
+      const badge = e.target.closest('.stylebadge'); const dt = badge && badge.querySelector('.dot');
+      if (dt) dt.outerHTML = dot(r.style);
+    }
+  });
+  $('#r-detail').addEventListener('click', e => {
+    const r = D.rById.get(S.curR);
+    if (!r) return;
+    if (e.target.id === 'd-fav') {
+      if (U.fav.has(r.id)) U.fav.delete(r.id); else U.fav.add(r.id);
+      saveUser();
+      const on = U.fav.has(r.id);
+      e.target.textContent = favLabel(on); e.target.setAttribute('aria-pressed', String(on));
+      if (F.fav) renderTimeline();
+      renderList(true);
+    } else if (e.target.closest('#d-share')) {
+      shareRiddim(r);
+    } else if (e.target.closest('#d-playall')) {
+      playList(detailTunes().ts.map(t => t.id));
+    } else if (e.target.id === 'd-addall') {
+      const s = curSet();
+      let n = 0;
+      detailTunes().ts.forEach(t => { if (!s.items.includes(t.id)) { s.items.push(t.id); n++; } });
+      saveUser(); renderTunes(); toast(n ? `${plur(n, 'brano aggiunto', 'brani aggiunti')} ${L('a', 'to')} ${quot(esc(s.name))}` : `${L('Questi brani sono già tutti in', 'These tunes are all already in')} ${quot(esc(s.name))}`);
+    } else if (e.target.id === 'd-m3u') {
+      exportM3U(detailTunes().ts.map(t => t.id), r.name + ' riddim');
+    }
+  });
+
+  // artisti
+  let adeb;
+  $('#a-q').addEventListener('input', () => { clearTimeout(adeb); adeb = setTimeout(renderPeople, 180); });
+
+  // set
+  $('#s-pick').addEventListener('change', e => { U.sets.cur = e.target.value; saveUser(); renderSet(); });
+  $('#s-new').addEventListener('click', async () => {
+    const name = await ask(L('Nome del nuovo set', 'Name of the new set'), L('Serata ', 'Session ') + new Date().toLocaleDateString(loc()));
+    if (!name) return;
+    const id = 's' + Date.now();
+    U.sets.list.push({ id, name, items: [] }); U.sets.cur = id; saveUser(); renderSet();
+  });
+  $('#s-rename').addEventListener('click', async () => {
+    const s = curSet();
+    const name = await ask(L('Nuovo nome del set', 'New name for the set'), s.name);
+    if (name) { s.name = name; saveUser(); renderSet(); }
+  });
+  $('#s-del').addEventListener('click', async () => {
+    const s = curSet();
+    if (!(await ask(L(`Eliminare il set «${s.name}» con ${plur(s.items.length, 'brano', 'brani')}?`, `Delete the set “${s.name}” with ${plur(s.items.length, 'brano', 'brani')}?`), '', false, L('Elimina', 'Delete')))) return;
+    U.sets.list = U.sets.list.filter(x => x.id !== s.id);
+    if (!U.sets.list.length) U.sets.list.push({ id: 's1', name: L('Il mio set', 'My set'), items: [] });
+    U.sets.cur = U.sets.list[0].id; saveUser(); renderSet();
+  });
+  $('#s-play').addEventListener('click', () => { const it = curSet().items; if (it.length) { P.q = it.slice(); playAt(0); } else toast(L('Il set è vuoto.', 'The set is empty.')); });
+  $('#s-m3u').addEventListener('click', () => { if (!curSet().items.length) return toast(L('Il set è vuoto.', 'The set is empty.')); exportM3U(curSet().items, curSet().name); });
+  $('#s-txt').addEventListener('click', () => { if (!curSet().items.length) return toast(L('Il set è vuoto.', 'The set is empty.')); copyText(setText()); });
+  let dragI = null;
+  $('#s-list').addEventListener('dragstart', e => { const li = e.target.closest('li'); if (!li) return; dragI = +li.dataset.i; li.classList.add('drag'); try { e.dataTransfer.setData('text/plain', String(dragI)); e.dataTransfer.effectAllowed = 'move'; } catch (err) { /* vecchi browser */ } });
+  $('#s-list').addEventListener('dragover', e => e.preventDefault());
+  $('#s-list').addEventListener('drop', e => {
+    e.preventDefault();
+    const li = e.target.closest('li');
+    if (!li || dragI == null) return;
+    const to = +li.dataset.i, it = curSet().items;
+    const [x] = it.splice(dragI, 1); it.splice(to, 0, x);
+    dragI = null; saveUser(); renderSet();
+  });
+  $('#s-list').addEventListener('dragend', () => { dragI = null; renderSet(); });
+
+  // libreria
+  // Telefoni e tablet senza scelta della cartella (Android, iPhone): un solo pulsante che apre la scelta dei file audio
+  if (!window.showDirectoryPicker && matchMedia('(pointer:coarse)').matches) {
+    const inp = $('#l-dir2');
+    inp.removeAttribute('webkitdirectory'); inp.setAttribute('accept', 'audio/*,.mp3,.m4a,.aac,.flac,.ogg,.opus,.wav,.aif,.aiff');
+    $('#l-dir').hidden = true;
+    setBoth($('#l-dir2t'), 'Scegli i file musicali', 'Choose your music files');
+    setBoth($('#l-phone'), 'Sul telefono scegli i file musicali, anche tanti insieme; la cartella intera si collega dal computer.', 'On a phone, choose the music files, as many as you like; a whole folder can only be connected from a computer.');
+  }
+  $('#l-dir').addEventListener('click', pickDir);
+  $('#l-meas').addEventListener('click', () => { if (M.run) { M.halt = true; return; } libTask(measureLibrary); });
+  $('#l-dir2').addEventListener('change', e => { const fs = [...e.target.files]; e.target.value = ''; if (fs.length) pickDirFallback(fs); });
+  $('#l-rb').addEventListener('change', e => { if (e.target.files[0]) importRekordbox(e.target.files[0]); e.target.value = ''; });
+  $('#l-root').addEventListener('change', e => store.set('root', e.target.value.trim()));
+  $('#l-clear').addEventListener('click', async () => {
+    if (!(await ask(L('Dimenticare la libreria collegata? I file sul disco non vengono toccati.', 'Forget the connected library? The files on your disk are not touched.'), '', false, L('Dimentica', 'Forget')))) return;
+    LIB.byTune.clear(); LIB.unmatched = []; LIB.rbUnmatched = []; LIB.files.clear(); LIB.dir = null; LIB.total = 0; LIB.rbTotal = 0; LIB.scanned = '';
+    await idb.del('lib'); await idb.del('dir'); recomputeOwn();
+    $('#l-status').textContent = L('Libreria dimenticata.', 'Library forgotten.'); renderLibrary(); renderList(true);
+  });
+  $('#d-export').addEventListener('click', async () => {
+    const data = { app: 'Riddimario', saved: new Date().toISOString(), fav: [...U.fav], rk: U.rk, styleFix: U.styleFix, pick: U.pick, tfix: U.tfix, an: U.an, sets: U.sets, root: store.get('root', '') };
+    const ok = await saveFile(L('riddimario-miei-dati.json', 'riddimario-my-data.json'), JSON.stringify(data, null, 1), 'application/json');
+    if (!ok) copyText(JSON.stringify(data));
+  });
+  $('#d-import').addEventListener('change', async e => {
+    const f = e.target.files[0];
+    if (!f) return;
+    try {
+      const d = JSON.parse(await f.text());
+      if (d.app !== 'Riddimario') throw new Error('formato');
+      const nSets = d.sets && Array.isArray(d.sets.list) ? d.sets.list.length : 0;
+      if (!(await ask(L(`Il ripristino sostituisce i tuoi set, i preferiti e i valori scritti da te con quelli del file (${plur(nSets, 'set', 'set')}). Continuo?`, `Restoring replaces your sets, favourites and the values you typed in with those in the file (${plur(nSets, 'set', 'set')}). Continue?`), '', false, L('Ripristina', 'Restore')))) { e.target.value = ''; return; }
+      const obj = v => v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+      const sets = (d.sets && Array.isArray(d.sets.list) ? d.sets.list : [])
+        .filter(x => x && typeof x.id === 'string' && Array.isArray(x.items))
+        .map(x => ({ id: x.id, name: String(x.name || 'Set').slice(0, 120), items: x.items.map(Number).filter(id => D.tById.has(id)) }))
+        .filter((x, i, a) => a.findIndex(y => y.id === x.id) === i);
+      U.fav = new Set((Array.isArray(d.fav) ? d.fav : []).map(Number).filter(id => D.rById.has(id)));
+      const styles = new Set(D.R.map(r => r.styleAuto));
+      U.rk = Object.fromEntries(Object.entries(obj(d.rk)).filter(([k, v]) => D.rById.has(+k) && v && typeof v === 'object').map(([k, v]) => [k, { b: String(v.b || ''), k: String(v.k || '') }]));
+      U.styleFix = Object.fromEntries(Object.entries(obj(d.styleFix)).filter(([k, v]) => D.rById.has(+k) && styles.has(v)));
+      U.pick = Object.fromEntries(Object.entries(obj(d.pick)).filter(([k, v]) => D.rById.has(+k) && D.tById.has(+v)).map(([k, v]) => [k, +v]));
+      const oldFix = Object.keys(U.tfix).map(Number);
+      const newFix = Object.entries(obj(d.tfix)).filter(([k, v]) => D.tById.has(+k) && D.rById.has(+v));
+      oldFix.forEach(k => moveTune(k, 0)); newFix.forEach(([k, v]) => moveTune(+k, +v));
+      if (d.an) {
+        U.an = Object.fromEntries(Object.entries(obj(d.an)).filter(([k, v]) => D.tById.has(+k) && Array.isArray(v)).map(([k, v]) => [k, [parseBpm(v[0]), camelot(v[1]), +v[2] || 0, +v[3] || 0, +v[4] || 1]]));
+        store.set('an', U.an); S.meas = new Set(Object.keys(U.an).map(k => D.tById.get(+k).riddim));
+      }
+      if (sets.length) U.sets = { cur: sets.some(x => x.id === d.sets.cur) ? d.sets.cur : sets[0].id, list: sets };
+      if (d.root) store.set('root', d.root);
+      saveUser();
+      D.R.forEach(r => { r.style = U.styleFix[r.id] || r.styleAuto; });
+      renderLegend(); writeFilters(); refresh(); renderLibrary(); if (S.view === 'set') renderSet(); if (S.view === 'classifiche') renderChart();
+      toast(`${L('Dati ripristinati', 'Data restored')}: ${plur(U.sets.list.length, 'set', 'set')}, ${plur(U.fav.size, 'preferito', 'preferiti')}`);
+    } catch (err) { toast(L('Questo file non è una copia dei dati di Riddimario.', 'This file is not a copy of Riddimario data.')); }
+    e.target.value = '';
+  });
+
+  // lettore
+  $('#p-play').addEventListener('click', () => { if (audio.paused) { if (audio.getAttribute('src')) audio.play().catch(() => {}); else playAt(P.pos); } else audio.pause(); });
+  $('#p-next').addEventListener('click', () => { if (P.pos < P.q.length - 1) playAt(P.pos + 1); else toast(L('È l\'ultimo brano della coda.', 'This is the last tune in the queue.'), 1800); });
+  // «precedente» dopo i primi secondi riparte dall'inizio del brano, come nei lettori musicali
+  $('#p-prev').addEventListener('click', () => { if (audio.currentTime > 3 || P.pos <= 0) audio.currentTime = 0; else playAt(P.pos - 1, -1); });
+  $('#p-q').addEventListener('click', () => { const q = $('#p-queue'); q.hidden = !q.hidden; $('#p-q').setAttribute('aria-expanded', String(!q.hidden)); if (!q.hidden) renderQueue(); });
+  $('#p-x').addEventListener('click', () => { P.tok++; audio.pause(); audio.removeAttribute('src'); audio.load(); $('#player').hidden = true; document.body.classList.remove('has-player', 'playing'); $('#p-queue').hidden = true; $('#p-q').setAttribute('aria-expanded', 'false'); });
+  audio.addEventListener('play', playState);
+  audio.addEventListener('pause', playState);
+  audio.addEventListener('ended', () => { if (M.stop) M.stop(); if (P.pos < P.q.length - 1) playAt(P.pos + 1); });
+  // file che il browser non sa leggere (es. ogg su Safari) o anteprima non più valida: si avvisa e si passa oltre
+  audio.addEventListener('error', () => {
+    if (!audio.getAttribute('src')) return;
+    const t = D.tById.get(P.q[P.pos]);
+    toast(L(`Non riesco a riprodurre ${t ? '«' + esc(t.title) + '»' : 'questo brano'}: il formato non è letto da questo browser o il file non è raggiungibile.`, `I cannot play ${t ? '“' + esc(t.title) + '”' : 'this tune'}: this browser does not read the format, or the file cannot be reached.`), 5000);
+    showPlayer(t, 'bad');
+    const my = P.tok;
+    if (P.pos < P.q.length - 1) setTimeout(() => { if (my === P.tok) playAt(P.pos + 1); }, 1500);
+  });
+  audio.addEventListener('loadstart', () => { $('#p-seek').value = '0'; });
+  const dur = () => Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+  let seeking = false;
+  $('#p-seek').addEventListener('pointerdown', () => { seeking = true; });
+  addEventListener('pointerup', () => { seeking = false; });
+  audio.addEventListener('timeupdate', () => {
+    const d = dur();
+    if (!d || seeking) return;
+    $('#p-seek').value = String(Math.round(audio.currentTime / d * 1000));
+    const mm = x => `${Math.floor(x / 60)}:${String(Math.floor(x % 60)).padStart(2, '0')}`;
+    $('#p-seek').setAttribute('aria-valuetext', `${mm(audio.currentTime)} ${L('di', 'of')} ${mm(d)}`);
+  });
+  $('#p-seek').addEventListener('input', e => { const d = dur(); if (d) audio.currentTime = e.target.value / 1000 * d; });
+
+  window.addEventListener('hashchange', route);
+  addEventListener('claude:export', e => {
+    if (S.view === 'riddim') e.detail.setRows('#r-list', S.list.slice(0, 2000).map(r => ({ Riddim: r.name, [L('Anno', 'Year')]: r.year || '', [L('Genere', 'Genre')]: styleName(r.style), [L('Scena', 'Scene')]: sceneName(r.scene), [L('Brani', 'Tunes')]: r.tunes, [L('Produzione', 'Production')]: names(r.producers) })));
+  });
+}
+
+async function start() {
+  applyLang();
+  try { await load(); }
+  catch (e) { $('#loadmsg').textContent = L('Non riesco a caricare i dati (', 'I cannot load the data (') + e.message + L('). Controlla la connessione e ricarica la pagina.', '). Check your connection and reload the page.'); return; }
+  try { await loadLib(); } catch (e) { /* senza archivio locale si parte con la libreria vuota */ }
+  renderHero(); renderLegend(); writeFilters(); initChart(); bind(); bindChart();
+  $('#loading').hidden = true; $('#main').hidden = false;
+  renderTimeline(); renderList(); markToggle();
+  route();
+}
+start();
+}
