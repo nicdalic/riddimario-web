@@ -208,6 +208,29 @@ body:has(#loading:not([hidden])) :is(.foot,.frieze){display:none}
 .suggest h3{margin-top:22px}
 .slist .ctl{display:flex;gap:4px}
 .slist .ctl button{min-width:40px;min-height:40px;padding:0 8px;background:var(--bg);color:var(--ink);border-color:var(--line)}
+.gen{border:2px solid var(--line);border-radius:8px;background:var(--panel);padding:16px;margin:18px 0 26px}
+.gen>.m{margin:8px 0 0}
+.gen .cform{grid-template-columns:minmax(0,1fr);max-width:760px}
+.g-start{min-width:0}
+.g-start input{width:100%}
+.g-sug{list-style:none;margin:6px 0 0;padding:0;border:2px solid var(--line);border-radius:6px;background:var(--bg)}
+.g-sug li{border-bottom:1px solid var(--line);padding:0}
+.g-sug li.m{padding:12px}
+.g-sug li:last-child{border:0}
+.g-sug button{width:100%;min-height:44px;border:0;text-align:left;justify-content:flex-start;display:block;padding:8px 12px;white-space:normal;font-weight:400}
+.g-from{margin:8px 0 0}
+.gen .cform label.ck{flex-direction:row;align-items:center;gap:8px;min-height:44px}
+#g-go{justify-self:start}
+.g-warn{border-left:4px solid var(--sun);padding-left:10px}
+.gl li.nr{margin-top:14px}
+#g-res h2{margin-top:28px}
+#g-open::after{content:"▾";margin-left:8px;font-size:14px}
+#g-open[aria-expanded=true]::after{content:"▴"}
+.gl li.keep{background:color-mix(in srgb,var(--sun) 14%,transparent)}
+.gl .ctl{align-items:center}
+.gl .ctl [aria-pressed=true]{border-color:var(--ink);background:var(--ink);color:var(--bg)}
+.g-note{font-size:14px}
+@media(max-width:767px){.gen{padding:12px}.gl li{grid-template-columns:28px minmax(0,1fr)}.gl .ctl{grid-column:2}.gen .cform .g-two{display:grid;grid-template-columns:1fr 1fr}}
 .set-actions{display:flex;flex-wrap:wrap;gap:8px}
 .suggest{margin-top:26px}
 .suggest ul{list-style:none;padding:0;margin:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px}

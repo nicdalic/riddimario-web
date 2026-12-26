@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="it" data-v="f2c20c08e6">
+<html lang="it" data-v="b43ade39c2">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -24,7 +24,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Anton&family=Archivo:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="app.css?v=f2c20c08e6">
+<link rel="stylesheet" href="app.css?v=b43ade39c2">
 </head>
 <body>
 <a class="skip" href="#main" data-en="Skip to content">Vai al contenuto</a>
@@ -233,6 +233,26 @@
   <!-- SET -->
   <section id="v-set" class="view band" hidden>
     <div class="ph ph-set"><h1 data-en="My set">Il mio set</h1></div>
+    <div class="gen" id="gen">
+      <button type="button" id="g-open" aria-expanded="false" aria-controls="g-box" data-en="Build a set for me">Crea un set automatico</button>
+      <p class="m" id="g-lead" data-en="Pick a tune to start from: Riddimario suggests the rest, and you listen, change and save.">Scegli il brano di partenza: Riddimario propone il resto, tu ascolti, cambi e salvi.</p>
+      <div id="g-box" hidden>
+        <form id="g-form" class="cform">
+          <div class="g-start"><label><span data-en="1. Starting tune">1. Brano di partenza</span><input id="g-q" type="search" autocomplete="off" placeholder="Titolo o artista" data-en-placeholder="Title or artist"></label>
+            <ul id="g-sug" class="g-sug" hidden></ul>
+            <p id="g-from" class="g-from" hidden></p></div>
+          <div class="seg"><span data-en="2. How many tunes">2. Quanti brani</span><div role="group" aria-label="Quanti brani" data-en-aria-label="How many tunes" data-g="n">
+            <button type="button" class="chip" data-v="10">10</button><button type="button" class="chip" data-v="15">15</button><button type="button" class="chip" data-v="20">20</button><button type="button" class="chip" data-v="30">30</button></div></div>
+          <div class="seg"><span data-en="3. Where the set goes">3. Dove va il set</span><div role="group" aria-label="Dove va il set" data-en-aria-label="Where the set goes" data-g="dir" class="g-two">
+            <button type="button" class="chip" data-v="stay" data-en="Same vibe">Resta in zona</button><button type="button" class="chip" data-v="up" data-en="Speeds up">Accelera</button><button type="button" class="chip" data-v="down" data-en="Slows down">Rallenta</button><button type="button" class="chip" data-v="eras" data-en="Across eras">Cambia epoca</button></div></div>
+          <div class="seg"><span data-en="4. Tunes on each riddim">4. Brani per ogni riddim</span><div role="group" aria-label="Brani per ogni riddim" data-en-aria-label="Tunes on each riddim" data-g="run" class="g-two">
+            <button type="button" class="chip" data-v="juggle" data-en="2–4, juggling style">2–4, in juggling</button><button type="button" class="chip" data-v="one" data-en="Just one">Uno solo</button></div></div>
+          <label class="ck g-pv"><input type="checkbox" id="g-pv"> <span data-en="Only tunes I can listen to">Solo brani che posso ascoltare</span></label>
+          <button type="submit" id="g-go" data-en="Suggest the set">Proponi il set</button>
+        </form>
+        <div id="g-res" aria-live="polite"></div>
+      </div>
+    </div>
     <div class="set-head">
       <div class="set-tools">
         <label><span>Set</span><select id="s-pick"></select></label>
@@ -326,8 +346,9 @@
   <form method="dialog"><menu><button type="button" id="fix-back" class="ghost" hidden data-en="Put it back">Rimetti com'era</button><button value="cancel" class="ghost" data-en="Close">Chiudi</button></menu></form>
 </dialog>
 
-<script src="lib/id3.js?v=f2c20c08e6"></script>
-<script src="lib/analyze.js?v=f2c20c08e6"></script>
-<script src="app.js?v=f2c20c08e6"></script>
+<script src="lib/id3.js?v=b43ade39c2"></script>
+<script src="lib/analyze.js?v=b43ade39c2"></script>
+<script src="lib/selecta.js?v=b43ade39c2"></script>
+<script src="app.js?v=b43ade39c2"></script>
 </body>
 </html>
