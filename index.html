@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="it" data-v="51ace4f25a">
+<html lang="it" data-v="a66e8cff0e">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -24,7 +24,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Anton&family=Archivo:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="app.css?v=51ace4f25a">
+<link rel="stylesheet" href="app.css?v=a66e8cff0e">
 </head>
 <body>
 <a class="skip" href="#main" data-en="Skip to content">Vai al contenuto</a>
@@ -145,6 +145,10 @@
   </section>
 
   <!-- ARTISTI -->
+  <section id="v-brano" class="view band" hidden>
+    <div id="t-detail"></div>
+  </section>
+
   <section id="v-artisti" class="view band" hidden>
     <div class="ph ph-artisti"><h1 data-en="Artists and producers">Artisti e produttori</h1></div>
     <div class="split">
@@ -302,10 +306,11 @@
   <button type="button" id="p-play" aria-label="Riproduci"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg></button>
   <button type="button" id="p-next" aria-label="Brano successivo" data-en-aria-label="Next tune"><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button>
   <div class="p-info">
-    <b id="p-title"></b>
+    <a id="p-title" href="#"></a>
     <span id="p-sub"></span>
     <input id="p-seek" type="range" min="0" max="1000" value="0" aria-label="Posizione" data-en-aria-label="Position">
   </div>
+  <a id="p-store" target="_blank" rel="noopener" aria-label="Ascolta o compra su Apple Music" data-en-aria-label="Listen or buy on Apple Music" hidden>Apple<br>Music</a>
   <button type="button" id="p-q" aria-expanded="false" aria-controls="p-queue" data-en="Queue">Coda</button>
   <button type="button" id="p-x" aria-label="Chiudi il lettore" data-en-aria-label="Close the player">×</button>
   <ol id="p-queue" class="pqueue" aria-label="Coda dei brani" data-en-aria-label="Tune queue" hidden></ol>
@@ -321,8 +326,8 @@
   <form method="dialog"><menu><button type="button" id="fix-back" class="ghost" hidden data-en="Put it back">Rimetti com'era</button><button value="cancel" class="ghost" data-en="Close">Chiudi</button></menu></form>
 </dialog>
 
-<script src="lib/id3.js?v=51ace4f25a"></script>
-<script src="lib/analyze.js?v=51ace4f25a"></script>
-<script src="app.js?v=51ace4f25a"></script>
+<script src="lib/id3.js?v=a66e8cff0e"></script>
+<script src="lib/analyze.js?v=a66e8cff0e"></script>
+<script src="app.js?v=a66e8cff0e"></script>
 </body>
 </html>

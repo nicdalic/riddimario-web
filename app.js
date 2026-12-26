@@ -127,7 +127,7 @@ if (!U.sets.list.length) U.sets = { cur: 's1', list: [{ id: 's1', name: L('Il mi
 const saveUser = () => { store.set('fav', [...U.fav]); store.set('rk', U.rk); store.set('styleFix', U.styleFix); store.set('sets', U.sets); store.set('pick', U.pick); store.set('tfix', U.tfix); };
 
 const LIB = { byTune: new Map(), unmatched: [], rbUnmatched: [], scanned: '', total: 0, rbTotal: 0, files: new Map(), dir: null, ownByRiddim: new Map() };
-const S = { meas: new Set(), fixing: false, netBlocked: false, view: 'riddim', curR: null, curP: null, page: 150, list: [], aList: [], chart: [] };
+const S = { open: new Set(), pvOnly: false, meas: new Set(), fixing: false, netBlocked: false, view: 'riddim', curR: null, curP: null, page: 150, list: [], aList: [], chart: [] };
 
 async function fetchJSON(name, onBytes) {
   const v = document.documentElement.dataset.v; // numero della versione pubblicata: dati e codice restano sempre allineati
@@ -159,8 +159,9 @@ async function load() {
   let got = 0;
   const bar = $('#loadbar'), msg = $('#loadmsg');
   const tick = n => { if (load.failed) return; got += n; bar.style.width = Math.min(100, got / total * 100).toFixed(1) + '%'; msg.textContent = L(`Carico l'archivio… ${dec((got / 1e6).toFixed(1))} di ${dec((total / 1e6).toFixed(1))} MB`, `Loading the archive… ${(got / 1e6).toFixed(1)} of ${(total / 1e6).toFixed(1)} MB`); };
-  const [rr, tt, pp, ll, aa, vv] = await Promise.all([...['riddims.json', 'tunes.json', 'people.json', 'labels.json', 'albums.json'].map(f => fetchJSON(f, tick)),
-    fetchJSON('links.json', tick).catch(() => [])]); // senza l'elenco delle verifiche l'archivio funziona lo stesso
+  const [rr, tt, pp, ll, aa, vv, pv] = await Promise.all([...['riddims.json', 'tunes.json', 'people.json', 'labels.json', 'albums.json'].map(f => fetchJSON(f, tick)),
+    fetchJSON('links.json', tick).catch(() => []), // senza l'elenco delle verifiche l'archivio funziona lo stesso
+    fetchJSON('previews.json', () => {}).catch(() => ({ y: [], n: [] }))]);
   msg.textContent = L('Preparo l\'archivio…', 'Getting the archive ready…');
   await new Promise(r => setTimeout(r, 0));
   for (const p of rowsToObjects(pp, meta.peopleFields)) { p.n = norm(p.name); p.nt = 0; p.np = 0; p.nr = 0; D.P.set(p.id, p); }
@@ -193,8 +194,20 @@ async function load() {
     for (const a of t.producers) { if (!D.tByProd.has(a)) D.tByProd.set(a, []); D.tByProd.get(a).push(t); const pe = D.P.get(a); if (pe) pe.np++; }
   });
   for (const k of Object.keys(U.an)) { const t = D.tById.get(+k); if (t) S.meas.add(t.riddim); }
+  // t.pv: identificativo del brano su Apple Music, 0 se l'anteprima non c'è, assente se non è ancora stato controllato
+  let id = 0;
+  for (let i = 0; i + 1 < pv.y.length; i += 2) { id += pv.y[i]; const t = D.tById.get(id); if (t) t.pv = pv.y[i + 1]; }
+  id = 0;
+  for (const d of pv.n) { id += d; const t = D.tById.get(id); if (t) t.pv = 0; }
   recount();
 }
+// 1 = si può ascoltare (file tuo o anteprima), 0 = no, -1 = non si sa ancora
+function canPlay(t) {
+  if (LIB.byTune.has(t.id) || t.pv) return 1;
+  const m = U.prev[t.id];
+  return m ? 1 : m === '' || t.pv === 0 ? 0 : -1;
+}
+const storeUrl = t => { const id = t.pv || (U.prev[t.id] || [])[2]; return id ? 'https://music.apple.com/song/' + id : ''; };
 function nameRiddim(r) {
   if (r.un !== undefined) r.name = L('Senza nome ', 'Unnamed ') + r.un;
   r.n = norm([r.name, ...(r.alt || [])].join(' '));
@@ -620,6 +633,13 @@ function scrollToEl(el, smooth) {
   scrollTo({ top: el.getBoundingClientRect().top + scrollY - hdr - 8, behavior: smooth ? 'smooth' : 'auto' });
 }
 
+const calm = () => !matchMedia('(prefers-reduced-motion:reduce)').matches;
+// dove finisce la barra di ricerca dei brani quando è agganciata sotto il menu
+const toolsBottom = () => (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--hdr')) || 90) + $('#d-tools').offsetHeight;
+
+// l'elenco si accorcia mentre cerchi: si riparte dal primo risultato
+function tunesTop() { if ($('#d-tcount').getBoundingClientRect().top < toolsBottom()) scrollToEl($('.tunes-h')); }
+
 /* ---------- vista: scheda riddim ---------- */
 const decadeName = d => L(d < 2000 ? `Anni ’${String(d).slice(2)}` : `Anni ${d}`, d + 's');
 function welcome() {
@@ -645,27 +665,57 @@ function welcome() {
 }
 
 const setLabel = on => on ? L('Togli dal set', 'Remove from set') : L('Aggiungi al set', 'Add to set');
-function tuneRow(t, opts = {}) {
-  const e = LIB.byTune.get(t.id);
-  const lab = (D.L.get(t.label) || {}).name || '';
-  const inSet = curSet().items.includes(t.id);
-  const flags = (t.flags & 1 ? `<span class="flag o">${L('originale', 'original')}</span>` : '') + (t.flags & 2 ? `<span class="flag d">${L('dub / strumentale', 'dub / instrumental')}</span>` : '') + (e ? `<span class="flag l">${inLib()}</span>` : '') + linkFlag(t);
-  const artists = t.artists.map(a => `<a href="#artista-${a}">${esc((D.P.get(a) || {}).name || '?')}</a>`).join(' & ');
-  const an = U.an[t.id];
-  const base = (e && parseBpm(e.b)) || t.bpm || t.key || an ? '' : estimate(t);
+// BPM, tonalità e da dove vengono: misura, misura fatta all'ascolto o stima dagli altri brani del riddim
+function tuneMix(t) {
+  const e = LIB.byTune.get(t.id), an = U.an[t.id];
+  if (e && parseBpm(e.b)) return `${dec(Math.round(parseBpm(e.b) * 10) / 10)} BPM${e.k ? ' · ' + esc(camelot(e.k) || e.k) : ''}`;
   // BPM di GetSongBPM senza riscontro sugli altri brani: se c'è la misura fatta all'ascolto vale quella
-  const tb = t.flags & 8 && an ? 0 : t.bpm, tbHint = t.flags & 8 ? ` title="${L('Da GetSongBPM, senza riscontro sugli altri brani del riddim: verificalo a orecchio', 'From GetSongBPM, not confirmed by the other tunes on the riddim: check it by ear')}"` : '';
-  const mv = opts.fixing ? `<br><button type="button" class="link" data-fix="${t.id}">${L('Sposta su un altro riddim', 'Move to another riddim')}</button>` : '';
-  const onR = opts.showRiddim ? `<br><span class="m">${L('su', 'on')} <a href="#riddim-${t.riddim}">${esc((D.rById.get(t.riddim) || {}).name || '')}</a></span>` : '';
-  const q = names(t.artists) + ' ' + t.title;
-  return `<tr data-t="${t.id}" class="${opts.hit && opts.hit(t) ? 'hit' : ''}">
-    <td class="y">${t.year || '—'}</td>
-    <td><b>${esc(t.title)}</b>${flags}<br>${artists || `<span class="m">${unkArtist()}</span>`}${onR}${mv}</td>
-    <td class="lab">${esc(lab)}${e && parseBpm(e.b) ? `${lab ? '<br>' : ''}<span class="m">${dec(Math.round(parseBpm(e.b) * 10) / 10)} BPM${e.k ? ' · ' + esc(camelot(e.k) || e.k) : ''}</span>` : tb || t.key ? `${lab ? '<br>' : ''}<span class="m"${tbHint}>${[tb ? dec(tb) + ' BPM' + (t.flags & 8 ? '?' : '') : '', esc(t.key || '')].filter(Boolean).join(' · ')}</span>` : an ? `${lab ? '<br>' : ''}<span class="m" title="${L('Misurato durante l\'ascolto', 'Measured while playing')}">≈ ${[an[0] ? Math.round(an[0]) + ' BPM' : '', an[1] ? esc(an[1]) + '?' : ''].filter(Boolean).join(' · ')}</span>` : base ? `${lab ? '<br>' : ''}<span class="m" title="${L('Stima dagli altri brani di questo riddim usciti negli stessi anni', 'Estimated from the other tunes on this riddim released in the same years')}">${L('stima', 'est.')} ${base}</span>` : ''}${t.pop ? `${lab || (e && parseBpm(e.b)) || t.bpm || t.key || an || base ? '<br>' : ''}<span class="m nw">${plur(t.pop, 'ascolto', 'ascolti')}</span>` : ''}</td>
-    <td class="act"><button type="button" class="ib" data-play="${t.id}" aria-label="${L('Ascolta', 'Play')} ${esc(t.title)}">${icon('play')}</button>
-      <button type="button" class="ib${inSet ? ' on' : ''}" data-add="${t.id}" aria-pressed="${inSet}" aria-label="${setLabel(inSet)}">${inSet ? '✓' : '+'}</button>
-      <a class="ib" href="${yt(q)}" target="_blank" rel="noopener" aria-label="${L('Cerca su YouTube', 'Search on YouTube')}: ${esc(t.title)}">YT</a></td></tr>`;
+  const tb = t.flags & 8 && an ? 0 : t.bpm;
+  if (tb || t.key) return `<span${t.flags & 8 ? ` title="${L('Da GetSongBPM, senza riscontro sugli altri brani del riddim: verificalo a orecchio', 'From GetSongBPM, not confirmed by the other tunes on the riddim: check it by ear')}"` : ''}>${[tb ? dec(tb) + ' BPM' + (t.flags & 8 ? '?' : '') : '', esc(t.key || '')].filter(Boolean).join(' · ')}</span>`;
+  if (an) return `<span title="${L('Misurato durante l\'ascolto', 'Measured while playing')}">≈ ${[an[0] ? Math.round(an[0]) + ' BPM' : '', an[1] ? esc(an[1]) + '?' : ''].filter(Boolean).join(' · ')}</span>`;
+  const est = estimate(t);
+  return est ? `<span title="${L('Stima dagli altri brani di questo riddim usciti negli stessi anni', 'Estimated from the other tunes on this riddim released in the same years')}">${L('stima', 'est.')} ${est}</span>` : '';
 }
+function playBtn(t) {
+  const no = canPlay(t) === 0;
+  return `<button type="button" class="ib pl${no ? ' no' : ''}" ${no ? `data-more="${t.id}"` : `data-play="${t.id}"`} aria-label="${no ? L('Senza anteprima: apri i dettagli di', 'No preview: open the details of') : L('Ascolta', 'Play')} ${esc(t.title)}"${no ? ` title="${L('Nessuna anteprima', 'No preview')}"` : ''}>${icon('play')}</button>`;
+}
+// riga compatta: ascolto, brano e aggiunta al set; il resto si apre con «…»
+function tuneRow(t, opts = {}) {
+  const e = LIB.byTune.get(t.id), open = S.open.has(t.id);
+  const lab = (D.L.get(t.label) || {}).name || '', mix = tuneMix(t);
+  const inSet = curSet().items.includes(t.id);
+  const flags = (t.flags & 1 ? `<span class="flag o">${L('originale', 'original')}</span>` : '') + (t.flags & 2 ? `<span class="flag d">dub</span>` : '') + (e ? `<span class="flag l">${inLib()}</span>` : '') + linkFlag(t);
+  const artists = t.artists.map(a => `<a href="#artista-${a}">${esc((D.P.get(a) || {}).name || '?')}</a>`).join(' & ') || `<span class="m">${unkArtist()}</span>`;
+  const mv = opts.fixing ? `<br><button type="button" class="link" data-fix="${t.id}">${L('Sposta su un altro riddim', 'Move to another riddim')}</button>` : '';
+  const onR = opts.showRiddim ? ` <span class="m">${L('su', 'on')} <a href="#riddim-${t.riddim}">${esc((D.rById.get(t.riddim) || {}).name || '')}</a></span>` : '';
+  return `<tr data-t="${t.id}" class="${opts.hit && opts.hit(t) ? 'hit' : ''}${open ? ' open' : ''}">
+    <td class="pb">${playBtn(t)}</td>
+    <td class="y">${t.year || '—'}</td>
+    <td class="ti"><b><a class="tt-l" href="#brano-${t.id}">${esc(t.title)}</a></b>${flags}<br><span class="ar"><span class="yr">${t.year ? t.year + ' · ' : ''}</span>${artists}${onR}</span>${mv}</td>
+    <td class="lab">${esc(lab)}</td>
+    <td class="mx m">${mix}</td>
+    <td class="act"><button type="button" class="ib${inSet ? ' on' : ''}" data-add="${t.id}" aria-pressed="${inSet}" aria-label="${setLabel(inSet)}: ${esc(t.title)}">${inSet ? '✓' : '+'}</button><button type="button" class="ib mo" data-more="${t.id}" aria-expanded="${open}" aria-label="${L('Dettagli di', 'Details of')} ${esc(t.title)}">⋯</button></td></tr>${open ? moreRow(t) : ''}`;
+}
+function moreRow(t) {
+  const lab = (D.L.get(t.label) || {}).name || '', mix = tuneMix(t), apple = storeUrl(t), can = canPlay(t);
+  const info = [t.year, lab && esc(lab), mix, t.pop ? plur(t.pop, 'ascolto', 'ascolti') : '', can === 0 ? L('nessuna anteprima', 'no preview') : can < 0 ? L('anteprima da controllare', 'preview not checked yet') : ''].filter(Boolean).join(' · ');
+  return `<tr class="tm"><td colspan="6"><p class="m">${info}</p><div class="lk">
+    <a class="btnlink" href="#brano-${t.id}">${L('Pagina del brano', 'Tune page')}</a>
+    ${apple ? `<a class="btnlink" href="${apple}" target="_blank" rel="noopener">Apple Music</a>` : ''}
+    <a class="btnlink" href="${yt(names(t.artists) + ' ' + t.title)}" target="_blank" rel="noopener">${L('Cerca su YouTube', 'Search on YouTube')}</a>
+    <button type="button" class="ghost" data-fix="${t.id}">${L('Riddim sbagliato?', 'Wrong riddim?')}</button></div></td></tr>`;
+}
+function toggleMore(id) {
+  const t = D.tById.get(id);
+  if (S.open.has(id)) S.open.delete(id); else S.open.add(id);
+  for (const tr of $$(`.tunes tr[data-t="${id}"]`)) {
+    const on = S.open.has(id), nx = tr.nextElementSibling;
+    tr.classList.toggle('open', on); $('.mo', tr).setAttribute('aria-expanded', String(on));
+    if (on) tr.insertAdjacentHTML('afterend', moreRow(t)); else if (nx && nx.classList.contains('tm')) nx.remove();
+  }
+}
+const tuneHead = second => `<thead><tr><th><span class="vh">${L('Ascolta', 'Play')}</span></th><th>${L('Anno', 'Year')}</th><th>${second}</th><th class="lab">${L('Etichetta', 'Label')}</th><th class="mx">${L('BPM e tonalità', 'BPM and key')}</th><th></th></tr></thead>`;
 
 // esito della verifica dell'attribuzione, accanto al titolo
 function linkFlag(t) {
@@ -751,7 +801,7 @@ function openRiddim(id, still) {
       ${r.alt && r.alt.length ? `<p class="alt">${L('Conosciuto anche come', 'Also known as')} ${esc(r.alt.join(', '))}</p>` : ''}
       ${sameText(r)}
       ${r.versionOf ? `<p class="alt">${L('Versione di', 'Version of')} <a href="#riddim-${r.versionOf}">${esc((D.rById.get(r.versionOf) || {}).name || '')}</a></p>` : ''}
-      <div class="dbtn"><button type="button" id="d-play">${icon('play')} ${L('Ascolta', 'Play')}</button>
+      <div class="dbtn"><button type="button" id="d-totunes">${plur(ts.length, 'brano', 'brani')} ↓</button><button type="button" class="ghost" id="d-play">${icon('play')} ${L('Ascolta', 'Play')}</button>
       <button type="button" class="ghost" id="d-fav" aria-pressed="${U.fav.has(id)}">${favLabel(U.fav.has(id))}</button>
       <button type="button" class="ghost" id="d-share">${icon('share')} ${L('Condividi', 'Share')}</button></div></div></div>
     <dl class="facts">
@@ -781,16 +831,20 @@ function openRiddim(id, still) {
       <a class="btnlink" href="${yt(r.name + ' riddim mix')}" target="_blank" rel="noopener">${L('Mix su YouTube', 'Mixes on YouTube')}</a>
       <a class="btnlink" href="${ridUrl(r)}" target="_blank" rel="noopener">${L('Scheda su Riddim-ID', 'Riddim-ID page')}</a>
     </div>
-    <div class="ttools">
-      <input id="d-tq" type="search" placeholder="${L('Filtra brani o artisti', 'Filter tunes or artists')}" aria-label="${L('Filtra i brani', 'Filter the tunes')}">
+    <h3 class="tunes-h">${L('Brani', 'Tunes')}</h3>
+    <div class="ttools" id="d-tools">
+      <div class="tq"><input id="d-tq" type="search" placeholder="${L('Cerca un brano o un artista', 'Find a tune or an artist')}" aria-label="${L('Cerca tra i brani del riddim', 'Search the tunes on this riddim')}" autocomplete="off">
+      <button type="button" class="ghost" id="d-topt" aria-expanded="false" aria-controls="d-opts">${L('Filtri', 'Filters')}</button></div>
+      <div class="topts" id="d-opts">
       <select id="d-tkind" aria-label="${L('Tipo di brani', 'Type of tunes')}"><option value="">${L('Tutti i brani', 'All tunes')}</option><option value="v">${L('Solo cantati', 'Vocals only')}</option><option value="d">${L('Solo dub e strumentali', 'Dubs and instrumentals only')}</option><option value="l">${L('Solo in libreria', 'In my library only')}</option><option value="q">${L('Solo da verificare', 'To be checked only')}</option></select>
       <select id="d-tsort" aria-label="${L('Ordina i brani', 'Sort the tunes')}"><option value="year">${L('Per anno di incisione', 'By year recorded')}</option><option value="pop">${L('Più ascoltati', 'Most played')}</option><option value="artist">${L('Per artista', 'By artist')}</option><option value="title">${L('Per titolo', 'By title')}</option></select>
       ${fam.length > 1 ? `<label class="ck"><input id="d-tfam" type="checkbox"> ${L('Tutta la famiglia', 'Whole family')}</label>` : ''}
-      <label class="ck"><input id="d-tfix" type="checkbox"${S.fixing ? ' checked' : ''}> ${L('Correggi i riddim', 'Correct riddims')}</label>
+      <label class="ck"><input id="d-tfix" type="checkbox"${S.fixing ? ' checked' : ''}> ${L('Correggi i riddim', 'Correct riddims')}</label></div>
+      <div class="jump" id="d-jump" role="group" aria-label="${L('Vai a', 'Jump to')}"></div>
     </div>
     ${linkSummary(ts)}
     <p class="count" id="d-tcount"></p>
-    <div class="tscroll"><table class="tt"><thead><tr><th>${L('Anno', 'Year')}</th><th>${L('Brano e artista', 'Tune and artist')}</th><th>${L('Etichetta', 'Label')}</th><th></th></tr></thead><tbody id="d-tbody"></tbody></table></div>`;
+    <div><table class="tt tunes">${tuneHead(L('Brano e artista', 'Tune and artist'))}<tbody id="d-tbody"></tbody></table></div>`;
   renderTunes();
   renderCompat(id);
   if (still) return;
@@ -798,6 +852,7 @@ function openRiddim(id, still) {
   if (window.innerWidth <= 900 || top > window.innerHeight * 0.7 || top < -box.offsetHeight + 80) box.scrollIntoView({ block: 'start' });
 }
 
+const byText = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 function detailTunes() {
   const r = D.rById.get(S.curR);
   const famBox = $('#d-tfam');
@@ -810,23 +865,38 @@ function detailTunes() {
   if (kind === 'd') ts = ts.filter(t => t.flags & 2);
   if (kind === 'l') ts = ts.filter(t => LIB.byTune.has(t.id));
   if (kind === 'q') ts = ts.filter(t => (D.links.get(t.id) || {}).st === 'd' && !U.tfix[t.id]);
+  if (S.pvOnly) ts = ts.filter(t => canPlay(t) === 1);
   const sort = ($('#d-tsort') || {}).value || 'year';
   const cmp = {
     year: (a, b) => ((b.flags & 1) - (a.flags & 1)) || (a.year || 9999) - (b.year || 9999) || a.title.localeCompare(b.title),
     pop: (a, b) => (b.pop || 0) - (a.pop || 0) || ((b.flags & 1) - (a.flags & 1)) || (a.year || 9999) - (b.year || 9999),
-    artist: (a, b) => names(a.artists).localeCompare(names(b.artists)),
-    title: (a, b) => a.title.localeCompare(b.title)
+    artist: (a, b) => byText(a.an, b.an) || byText(a.tn, b.tn),
+    title: (a, b) => byText(a.tn, b.tn)
   }[sort];
-  return { ts: ts.sort(cmp), multi: ids.length > 1 };
+  return { ts: ts.sort(cmp), multi: ids.length > 1, sort };
 }
 function renderTunes() {
-  const { ts, multi } = detailTunes();
+  const { ts, multi, sort } = detailTunes();
   const gq = norm(F.q);
   const hit = gq && F.where === 'all' ? t => t.tn.includes(gq) || t.an.includes(gq) : null;
   const shown = ts.slice(0, 800);
-  $('#d-tbody').innerHTML = shown.map(t => tuneRow(t, { showRiddim: multi, hit, fixing: S.fixing })).join('') || `<tr><td colspan="4" class="m">${L('Nessun brano.', 'No tunes.')}</td></tr>`;
+  // gruppi per decennio o per lettera, con i pulsanti per saltarci
+  const group = t => sort === 'year' ? (t.flags & 1 ? ['o', L('Originale', 'Original')] : t.year ? [String(Math.floor(t.year / 10) * 10), decadeName(Math.floor(t.year / 10) * 10)] : ['x', L('Senza anno', 'No year')])
+    : sort === 'pop' ? null : (c => /[a-z]/.test(c) ? [c, c.toUpperCase()] : ['0', '#'])((sort === 'artist' ? t.an : t.tn).charAt(0));
+  const gs = new Map();
+  if (shown.length > 20) for (const t of shown) { const g = group(t); if (!g) break; if (!gs.has(g[0])) gs.set(g[0], { name: g[1], n: 0 }); gs.get(g[0]).n++; }
+  let last = '';
+  $('#d-jump').innerHTML = `<button type="button" class="chip" id="d-tpv" aria-pressed="${S.pvOnly}">${icon('play')} ${L('Con anteprima', 'With preview')}</button>` + (gs.size > 1 ? [...gs].map(([k, g]) => `<button type="button" class="chip" data-jump="${k}">${g.name}${sort === 'year' && k !== 'o' ? ` <span>${g.n}</span>` : ''}</button>`).join('') : '');
+  $('#d-topt').classList.toggle('on', !!($('#d-tkind').value || $('#d-tsort').value !== 'year' || multi || S.fixing));
+  $('#d-tbody').innerHTML = shown.map(t => {
+    const g = gs.size > 1 ? group(t) : null, head = g && g[0] !== last ? `<tr class="grp" id="g-${g[0]}"><th colspan="6" scope="rowgroup">${g[1]}</th></tr>` : '';
+    if (g) last = g[0];
+    return head + tuneRow(t, { showRiddim: multi, hit, fixing: S.fixing });
+  }).join('') || `<tr><td colspan="6" class="m">${L('Nessun brano.', 'No tunes.')}</td></tr>`;
   const own = ts.filter(t => LIB.byTune.has(t.id)).length;
-  $('#d-tcount').textContent = `${plur(ts.length, 'brano', 'brani')}${own ? ` · ${own} ${L('nella tua libreria', 'in your library')}` : ''}${ts.length > shown.length ? ` · ${L('mostrati i primi', 'showing the first')} ${shown.length}` : ''}`;
+  const no = ts.filter(t => canPlay(t) === 0).length, yes = ts.filter(t => canPlay(t) === 1).length;
+  const pvTxt = !yes && !no ? '' : ` · ${fmt(yes)} ${L('da ascoltare qui', 'playable here')}${no ? ` · ${fmt(no)} ${L('senza anteprima', 'without a preview')}` : ''}${ts.length - yes - no ? ` · ${fmt(ts.length - yes - no)} ${L('da controllare', 'not checked yet')}` : ''}`;
+  $('#d-tcount').textContent = `${plur(ts.length, 'brano', 'brani')}${pvTxt}${own ? ` · ${own} ${L('nella tua libreria', 'in your library')}` : ''}${ts.length > shown.length ? ` · ${L('mostrati i primi', 'showing the first')} ${shown.length}` : ''}`;
 }
 
 // riddim con BPM entro il 4% (anche a tempo doppio o dimezzato) e tonalità compatibile sulla ruota Camelot
@@ -931,10 +1001,50 @@ function openPerson(id, still) {
     </dl>
     <p><a class="btnlink" href="#classifiche-artista-${p.id}">${L(`Classifica dei riddim di ${esc(p.name)}`, `${esc(p.name)}: riddim chart`)}</a></p>
     ${prodR.length ? `<h3>${L('Riddim prodotti', 'Riddims produced')}</h3><div class="fam">${prodR.map(r => `<a href="#riddim-${r.id}">${dot(r.style)} ${esc(r.name)} <span class="m">${r.year || noYear()} · ${r.tunes}</span></a>`).join('')}</div>` : ''}
-    ${ts.length ? `<h3>${L('Brani come artista', 'Tunes as artist')}</h3><div class="tscroll"><table class="tt"><thead><tr><th>${L('Anno', 'Year')}</th><th>${L('Brano e riddim', 'Tune and riddim')}</th><th>${L('Etichetta', 'Label')}</th><th></th></tr></thead><tbody>${ts.slice(0, 1500).map(t => tuneRow(t, { showRiddim: true })).join('')}</tbody></table></div>${ts.length > 1500 ? `<p class="m">${L('Mostrati i primi', 'Showing the first')} ${fmt(1500)} ${L('brani su', 'tunes of')} ${fmt(ts.length)}.</p>` : ''}` : ''}
-    ${!ts.length && prodT.length ? `<h3>${L('Brani prodotti', 'Tunes produced')}</h3><div class="tscroll"><table class="tt"><tbody>${prodT.slice(0, 1500).map(t => tuneRow(t, { showRiddim: true })).join('')}</tbody></table></div>` : ''}
-    <p class="m">${L("Il tasto play suona il tuo file, se è in libreria, altrimenti un'anteprima di 30 secondi; YT apre la ricerca su YouTube. Scheda completa su", 'Play starts your own file if it is in your library, otherwise a 30-second preview; YT opens a YouTube search. Full profile on')} <a href="https://riddim-id.com/artists/${p.id}" target="_blank" rel="noopener">Riddim-ID</a>.</p>`;
+    ${ts.length ? `<h3>${L('Brani come artista', 'Tunes as artist')}</h3><div><table class="tt tunes">${tuneHead(L('Brano e riddim', 'Tune and riddim'))}<tbody>${ts.slice(0, 1500).map(t => tuneRow(t, { showRiddim: true })).join('')}</tbody></table></div>${ts.length > 1500 ? `<p class="m">${L('Mostrati i primi', 'Showing the first')} ${fmt(1500)} ${L('brani su', 'tunes of')} ${fmt(ts.length)}.</p>` : ''}` : ''}
+    ${!ts.length && prodT.length ? `<h3>${L('Brani prodotti', 'Tunes produced')}</h3><div><table class="tt tunes"><tbody>${prodT.slice(0, 1500).map(t => tuneRow(t, { showRiddim: true })).join('')}</tbody></table></div>` : ''}
+    <p class="m">${L("Il tasto play suona il tuo file, se è in libreria, altrimenti un'anteprima di 30 secondi; ⋯ apre dettagli e collegamenti. Scheda completa su", 'Play starts your own file if it is in your library, otherwise a 30-second preview; ⋯ opens the details and links. Full profile on')} <a href="https://riddim-id.com/artists/${p.id}" target="_blank" rel="noopener">Riddim-ID</a>.</p>`;
   if (!still && window.innerWidth <= 900) box.scrollIntoView({ block: 'start' });
+}
+
+/* ---------- vista: pagina di un brano ---------- */
+const searchLinks = t => {
+  const q = encodeURIComponent(names(t.artists).replace(/ & /g, ' ') + ' ' + t.title.replace(/\s*\(\d+\)\s*$/, ''));
+  return [['YouTube', yt(names(t.artists) + ' ' + t.title)], ['Discogs', `https://www.discogs.com/search/?type=release&q=${q}`], ['Bandcamp', `https://bandcamp.com/search?item_type=t&q=${q}`]];
+};
+function openTune(id) {
+  const t = D.tById.get(id), box = $('#t-detail');
+  S.curT = t ? id : null;
+  if (!t) { box.innerHTML = ''; return; }
+  const r = D.rById.get(t.riddim) || {}, lab = (D.L.get(t.label) || {}).name || '', mix = tuneMix(t), apple = storeUrl(t), can = canPlay(t), inSet = curSet().items.includes(id);
+  const person = a => `<a href="#artista-${a}">${esc((D.P.get(a) || {}).name || '?')}</a>`;
+  const byPop = (a, b) => (b.pop || 0) - (a.pop || 0) || (canPlay(b) - canPlay(a)) || (a.year || 9999) - (b.year || 9999);
+  const same = (D.tByRiddim.get(t.riddim) || []).filter(x => x !== t).sort(byPop).slice(0, 8);
+  const other = [...new Set(t.artists.flatMap(a => D.tByArtist.get(a) || []))].filter(x => x !== t && x.riddim !== t.riddim).sort(byPop).slice(0, 8);
+  const table = (list, second, showRiddim) => `<table class="tt tunes">${tuneHead(second)}<tbody>${list.map(x => tuneRow(x, { showRiddim })).join('')}</tbody></table>`;
+  box.innerHTML = `
+    <p class="crumb"><a href="#riddim-${r.id}">‹ ${esc(r.name)} riddim</a></p>
+    <div class="dh">${bigDisc(r)}<div class="dt"><h2 class="title" tabindex="-1">${esc(t.title)}</h2>
+      <p class="by">${t.artists.map(person).join(' & ') || unkArtist()}</p>
+      <p class="m">${t.flags & 1 ? `<span class="flag o">${L('originale', 'original')}</span>` : ''}${t.flags & 2 ? `<span class="flag d">${L('dub / strumentale', 'dub / instrumental')}</span>` : ''}${LIB.byTune.has(id) ? `<span class="flag l">${inLib()}</span>` : ''}${linkFlag(t)}</p>
+      <div class="dbtn">${can ? `<button type="button" data-play="${id}">${icon('play')} ${LIB.byTune.has(id) ? L('Ascolta', 'Play') : can > 0 ? L("Ascolta l'anteprima", 'Play the preview') : L("Cerca l'anteprima", 'Look for a preview')}</button>` : ''}
+      <button type="button" class="ghost" id="t-set" aria-pressed="${inSet}">${inSet ? '✓ ' + L('Nel set', 'In the set') : '+ ' + setLabel(false)}</button>
+      <button type="button" class="ghost" id="t-share">${icon('share')} ${L('Condividi', 'Share')}</button></div></div></div>
+    ${can === 0 ? `<p class="m">${L("Apple Music non ha un'anteprima di questa incisione: prova uno dei collegamenti qui sotto.", 'Apple Music has no preview of this recording: try one of the links below.')}</p>` : ''}
+    <dl class="facts">
+      <div><dt>Riddim</dt><dd><a href="#riddim-${r.id}">${esc(r.name)}</a></dd></div>
+      <div><dt>${L('Anno', 'Year')}</dt><dd>${t.year || noYear()}</dd></div>
+      <div><dt>${L('Etichetta', 'Label')}</dt><dd>${esc(lab) || '—'}</dd></div>
+      <div><dt>${L('Produzione', 'Production')}</dt><dd>${t.producers.map(person).join(', ') || '—'}</dd></div>
+      <div><dt>${L('BPM e tonalità', 'BPM and key')}</dt><dd>${mix || `<span class="m">${L('nessun dato', 'no data')}</span>`}</dd></div>
+      <div><dt>${L('Ascolti online', 'Online plays')}</dt><dd>${t.pop ? fmt(t.pop) : `<span class="m">${L('nessun dato', 'no data')}</span>`}</dd></div>
+    </dl>
+    <h3>${L('Ascolta e compra', 'Listen and buy')}</h3>
+    ${apple ? `<p class="lk"><a class="btnlink main" href="${apple}" target="_blank" rel="noopener">${L('Apri su Apple Music', 'Open on Apple Music')}</a></p>` : ''}
+    <p class="lk"><span class="m">${L('Cerca il brano su', 'Search for the tune on')}</span> ${searchLinks(t).map(([n, u]) => `<a class="btnlink" href="${esc(u)}" target="_blank" rel="noopener">${n}</a>`).join(' ')}</p>
+    ${same.length ? `<h3>${L(`Altri brani su ${esc(r.name)}`, `More tunes on ${esc(r.name)}`)}</h3>${table(same, L('Brano e artista', 'Tune and artist'))}<p><a class="btnlink" href="#riddim-${r.id}">${L('Vedi tutti', 'See all')} (${fmt(r.tunes)})</a></p>` : ''}
+    ${other.length ? `<h3>${L('Dagli stessi artisti', 'By the same artists')}</h3>${table(other, L('Brano e riddim', 'Tune and riddim'), true)}` : ''}
+    <p><button type="button" class="link" data-fix="${id}">${L('Il riddim è sbagliato? Correggilo', 'Wrong riddim? Correct it')}</button></p>`;
 }
 
 /* ---------- set ---------- */
@@ -995,7 +1105,7 @@ function renderSet() {
     const same = (i > 0 && ts[i - 1].riddim === t.riddim) || (i < ts.length - 1 && ts[i + 1].riddim === t.riddim);
     const mix = riddimMix(t.riddim);
     const tr = trs[i];
-    return `<li draggable="true" data-i="${i}" class="${same ? 'same' : ''}"><div>${tr ? `<span class="tr ${tr.cls}">${esc(tr.txt)}</span><br>` : ''}<b>${esc(t.title)}</b> <span class="m">· ${esc(names(t.artists))} · ${t.year || ''}</span><br>
+    return `<li draggable="true" data-i="${i}" class="${same ? 'same' : ''}"><div>${tr ? `<span class="tr ${tr.cls}">${esc(tr.txt)}</span><br>` : ''}<b><a class="tt-l" href="#brano-${t.id}" draggable="false">${esc(t.title)}</a></b> <span class="m">· ${esc(names(t.artists))} · ${t.year || ''}</span><br>
       <span class="m">${dot(r.style)} <a href="#riddim-${r.id}">${esc(r.name || '')}</a>${mix.bpm ? ' · ' + Math.round(mix.bpm) + ' BPM' : ''}${mix.key ? ' · ' + esc(mix.key) : ''}${LIB.byTune.has(t.id) ? ' · <span class="own">file</span>' : ''}</span></div>
       <div class="ctl"><button type="button" data-sp="${i}" aria-label="${L('Ascolta', 'Play')} ${esc(t.title)}">${icon('play')}</button><button type="button" data-su="${i}" aria-label="${L('Sposta su', 'Move up')}: ${esc(t.title)}">↑</button><button type="button" data-sd="${i}" aria-label="${L('Sposta giù', 'Move down')}: ${esc(t.title)}">↓</button><button type="button" data-sx="${i}" aria-label="${L('Togli dal set', 'Remove from set')}: ${esc(t.title)}">×</button></div></li>`;
   }).join('');
@@ -1310,30 +1420,43 @@ function renderLibrary() {
 /* ---------- lettore ---------- */
 const P = { q: [], pos: -1, url: '', tok: 0 };
 const audio = $('#audio');
-async function previewUrl(t) {
-  if (U.prev[t.id] !== undefined) return U.prev[t.id];
-  if (Date.now() - Math.max(S.netBlocked || 0, S.busy || 0) < 60000) return '';
-  S.netBlocked = S.busy = 0;
-  const artist = names(t.artists);
-  const title = t.title.replace(/\(.*?\)|\[.*?\]/g, ' ');
-  // Senza «media=music»: con quel parametro Apple rimanda gli iPhone all'app Musica e il browser non riceve i risultati.
-  const url = 'https://itunes.apple.com/search?' + new URLSearchParams({ term: (artist + ' ' + title).slice(0, 120), entity: 'song', limit: '25' });
-  let j;
+const playable = id => { const t = D.tById.get(id); return !!t && canPlay(t) !== 0; };
+async function apple(kind, params) {
+  let res;
   try {
     const ctl = typeof AbortController === 'function' ? new AbortController() : null;
     const tm = ctl && setTimeout(() => ctl.abort(), 8000);
-    const res = await fetch(url, ctl ? { signal: ctl.signal } : {});
+    res = await fetch(`https://itunes.apple.com/${kind}?` + new URLSearchParams(params), ctl ? { signal: ctl.signal } : {});
     clearTimeout(tm);
-    if (!res.ok) { S.busy = Date.now(); return ''; } // servizio occupato: pausa di un minuto, niente in memoria
-    j = await res.json();
+    if (!res.ok) { S.busy = Date.now(); return null; } // servizio occupato: pausa di un minuto, niente in memoria
+    const j = await res.json();
     S.netBlocked = 0;
+    return j && Array.isArray(j.results) ? j.results : null;
   } catch (e) {
     // rete assente o richiesta bloccata (succede dentro claude.ai): si riprova tra un minuto
     if (e && e.name !== 'AbortError') S.netBlocked = Date.now();
-    return '';
+    return null;
   }
-  if (!j || !Array.isArray(j.results)) return '';
-  const best = bestPreview(t, j.results.map(x => ({ title: x.trackName, artist: x.artistName, url: x.previewUrl, album: x.collectionName, date: x.releaseDate })));
+}
+async function previewUrl(t) {
+  if (U.prev[t.id] !== undefined) return U.prev[t.id];
+  if (t.pv === 0) return '';
+  if (Date.now() - Math.max(S.netBlocked || 0, S.busy || 0) < 60000) return '';
+  S.netBlocked = S.busy = 0;
+  let best = '';
+  if (t.pv) { // brano già riconosciuto: si chiede ad Apple proprio quello
+    const r = await apple('lookup', { id: t.pv });
+    if (!r) return '';
+    const x = r.find(x => x.previewUrl);
+    if (x) best = [x.previewUrl, x.collectionName ? `“${x.collectionName}”${parseInt(x.releaseDate, 10) ? ` (${parseInt(x.releaseDate, 10)})` : ''}` : '', t.pv];
+  } else {
+    const title = t.title.replace(/\(.*?\)|\[.*?\]/g, ' ');
+    // Senza «media=music»: con quel parametro Apple rimanda gli iPhone all'app Musica e il browser non riceve i risultati.
+    const r = await apple('search', { term: (names(t.artists) + ' ' + title).slice(0, 120), entity: 'song', limit: '25' });
+    if (!r) return '';
+    best = bestPreview(t, r.map(x => ({ title: x.trackName, artist: x.artistName, url: x.previewUrl, album: x.collectionName, date: x.releaseDate })));
+    if (best) best[2] = (r.find(x => x.previewUrl === best[0]) || {}).trackId || 0;
+  }
   U.prev[t.id] = best;
   U.prevOrder = (U.prevOrder || store.get('prevOrder', [])).filter(x => x !== t.id).concat(t.id);
   if (U.prevOrder.length > 4000) U.prevOrder.splice(0, 1000).forEach(k => { delete U.prev[k]; });
@@ -1495,7 +1618,10 @@ function showPlayer(t, src, tap) {
   $('#player').hidden = false; document.body.classList.add('has-player');
   $('#p-disc').style.setProperty('--c', `var(--s-${t ? (D.rById.get(t.riddim) || {}).style || 'unknown' : 'unknown'})`);
   $('#p-title').textContent = t ? `${t.title} — ${names(t.artists)}` : '';
+  $('#p-title').href = t ? '#brano-' + t.id : '#';
   $('#p-sub').textContent = t ? `${(D.rById.get(t.riddim) || {}).name || ''} riddim${t.year ? ' · ' + t.year : ''} · ${srcText()}` : '';
+  const a = $('#p-store'), u = t && src === 'apple' ? storeUrl(t) : '';
+  a.hidden = !u; if (u) a.href = u;
   renderQueue();
 }
 // dir: verso cui saltare i brani senza anteprima (+1 avanti, −1 quando si torna indietro)
@@ -1524,13 +1650,14 @@ async function playAt(pos, dir = 1) {
   if (!src) {
     const offline = !!S.netBlocked, busy = !!S.busy;
     P.miss = (P.miss || 0) + 1;
-    const tired = P.miss >= 4; // quattro brani di fila senza anteprima: ci si ferma, non si interroga Apple all'infinito
+    const tired = P.miss >= 12; // succede solo con brani non ancora controllati: non si interroga Apple all'infinito
     const why = busy ? L('Apple Music non accetta altre richieste per ora: riprova tra un minuto.', 'Apple Music is not accepting more requests right now: try again in a minute.')
-      : tired ? L('Quattro brani di fila senza anteprima: mi fermo qui. Premi avanti per continuare.', 'Four tunes in a row without a preview: stopping here. Press next to carry on.') : offline ? L('Le anteprime non si caricano: controlla la connessione. Dentro claude.ai sono bloccate: funzionano sul sito nicdalic.github.io/riddimario-web.', 'Previews are not loading: check your connection. They are blocked inside claude.ai: they work on nicdalic.github.io/riddimario-web.') : L('Nessuna anteprima trovata per questo brano.', 'No preview found for this tune.');
-    toast(`${esc(why)} <a href="${yt(names(t.artists) + ' ' + t.title)}" target="_blank" rel="noopener">${L('Cercalo su YouTube', 'Search on YouTube')}</a>`, 6000);
+      : tired ? L('Dodici brani di fila senza anteprima: mi fermo qui. Premi avanti per continuare.', 'Twelve tunes in a row without a preview: stopping here. Press next to carry on.') : offline ? L('Le anteprime non si caricano: controlla la connessione. Dentro claude.ai sono bloccate: funzionano sul sito nicdalic.github.io/riddimario-web.', 'Previews are not loading: check your connection. They are blocked inside claude.ai: they work on nicdalic.github.io/riddimario-web.') : L('Nessuna anteprima trovata per questo brano.', 'No preview found for this tune.');
+    const skip = P.q.length > 1 && pos + dir >= 0 && pos + dir < P.q.length && !offline && !busy && !tired;
+    if (!skip) toast(`${esc(why)} <a href="${yt(names(t.artists) + ' ' + t.title)}" target="_blank" rel="noopener">${L('Cercalo su YouTube', 'Search on YouTube')}</a>`, 6000);
     audio.removeAttribute('src'); audio.load();
     showPlayer(t, 'none');
-    if (P.q.length > 1 && pos + dir >= 0 && pos + dir < P.q.length && !offline && !busy && !tired) setTimeout(() => { if (my === P.tok) playAt(pos + dir, dir); }, 1800);
+    if (skip) setTimeout(() => { if (my === P.tok) playAt(pos + dir, dir); }, 250);
     if (tired) P.miss = 0;
     return;
   }
@@ -1556,6 +1683,9 @@ function mediaSession(t) {
 }
 function playList(tids, start = 0) {
   if (!tids.length) { toast(L('Nessun brano da ascoltare.', 'No tunes to play.')); return; }
+  tids = tids.filter(playable);
+  P.miss = 0;
+  if (!tids.length) { toast(L('Nessuno di questi brani ha un\'anteprima.', 'None of these tunes has a preview.')); return; }
   const lib = tids.filter(id => LIB.byTune.has(id));
   const from = Math.max(0, start - 50);
   P.q = tids.slice(from, from + 400);
@@ -1703,9 +1833,9 @@ function renderChart() {
     return `<tr data-t="${t.id}">
       <td class="rk">${i + 1}</td>
       <td class="rd"><a href="#riddim-${r.id}"><b>${esc(r.name)}</b></a> <span class="m nw">· ${r.year || noYear()}</span><br><span class="m">${dot(r.style)} ${esc(styleName(r.style))}${prods ? ' · ' + prods : ''}${own ? ` <span class="own nw">· ${plur(own, 'tuo file', 'tuoi file')}</span>` : ''}</span></td>
-      <td class="tn"><b>${esc(t.title)}</b>${flags}${U.pick[r.id] === t.id ? `<span class="flag p">${L('scelto da te', 'your pick')}</span>` : ''}<br>${artists} <span class="m nw">· ${t.year || noYear()}</span>${t.pop && !(C.crit === 'pop' && t.pop === m) ? ` <span class="m nw">· ${plur(t.pop, 'ascolto', 'ascolti')}</span>` : ''}${who ? '' : `<br><button type="button" class="link small" data-change="${r.id}">${L('Cambia brano', 'Change tune')}</button>`}</td>
+      <td class="tn"><b><a class="tt-l" href="#brano-${t.id}">${esc(t.title)}</a></b>${flags}${U.pick[r.id] === t.id ? `<span class="flag p">${L('scelto da te', 'your pick')}</span>` : ''}<br>${artists} <span class="m nw">· ${t.year || noYear()}</span>${t.pop && !(C.crit === 'pop' && t.pop === m) ? ` <span class="m nw">· ${plur(t.pop, 'ascolto', 'ascolti')}</span>` : ''}${who ? '' : `<br><button type="button" class="link small" data-change="${r.id}">${L('Cambia brano', 'Change tune')}</button>`}</td>
       <td class="mt"${m >= 10000 ? ` title="${plur(m, ...cr.unit)}"` : ''}><b>${short(m)}</b><span class="m"> ${noun(m, ...cr.unit)}</span></td>
-      <td class="act"><button type="button" class="ib" data-play="${t.id}" aria-label="${L('Ascolta', 'Play')} ${esc(t.title)}">${icon('play')}</button>
+      <td class="act"><button type="button" class="ib${canPlay(t) === 0 ? ' no' : ''}" data-play="${t.id}" aria-label="${L('Ascolta', 'Play')} ${esc(t.title)}${canPlay(t) === 0 ? L(' (nessuna anteprima)', ' (no preview)') : ''}">${icon('play')}</button>
         <button type="button" class="ib${inSet.has(t.id) ? ' on' : ''}" data-add="${t.id}" aria-pressed="${inSet.has(t.id)}" aria-label="${setLabel(inSet.has(t.id))}">${inSet.has(t.id) ? '✓' : '+'}</button>
         <a class="ib" href="${yt(q)}" target="_blank" rel="noopener" aria-label="${L('Cerca su YouTube', 'Search on YouTube')}: ${esc(t.title)}">YT</a></td></tr>`;
   }).join('') : `<tr><td colspan="5"><div class="empty">${L('Nessun riddim con questi filtri', 'No riddims match these filters')}${who ? ` ${L('per', 'for')} ${esc(who.name)}` : ''}. ${L('Prova ad allargare il periodo o a togliere il genere.', 'Try a wider period or remove the genre.')}</div></td></tr>`;
@@ -1849,7 +1979,7 @@ function renderFonti() {
     <p>Per collegare i brani a questi archivi Riddimario confronta artista e titolo con <a href="https://musicbrainz.org" target="_blank" rel="noopener">MusicBrainz</a>, comprese le grafie alternative degli artisti. Se lo stesso artista ha inciso lo stesso titolo su riddim diversi, e non su versioni dello stesso riddim, BPM e tonalità di quel brano non vengono usati, e gli ascolti vanno a uno dei due solo se il titolo o gli artisti dicono quale: altrimenti non vanno a nessuno.${m.online ? ` Copertura al ${esc(longDate(m.online.built))}: ascolti per ${fmt(m.online.tunes_with_listens)} brani e ${fmt(m.online.riddims_with_listens)} riddim, BPM per ${fmt(m.online.riddims_with_bpm)} riddim, tonalità per ${fmt(m.online.riddims_with_key)}.` : ''}</p>
     <p>Deezer pubblica un indice di popolarità per brano, ma le sue condizioni d'uso vietano di salvarne i dati in un archivio: per questo non è usata per gli ascolti. Non è usata nemmeno per le anteprime, che ammette solo dal proprio lettore.</p>
     <h2>Ascolto</h2>
-    <p>Il tasto play suona prima i tuoi file, se hai collegato la libreria; altrimenti cerca un'anteprima di 30 secondi nel catalogo Apple Music. Accetta solo la stessa incisione, con titolo e artista uguali e senza remix o versioni dal vivo, e preferisce il disco intitolato al riddim; il lettore scrive da quale disco viene. Spotify, YouTube e SoundCloud non sono interrogati perché richiedono una chiave personale. Per ogni brano c'è anche la ricerca su YouTube. I tuoi file non lasciano mai il tuo dispositivo.</p>
+    <p>Il tasto play suona prima i tuoi file, se hai collegato la libreria; altrimenti cerca un'anteprima di 30 secondi nel catalogo Apple Music. Accetta solo la stessa incisione, con titolo e artista uguali e senza remix o versioni dal vivo, e preferisce il disco intitolato al riddim; il lettore scrive da quale disco viene. Spotify, YouTube e SoundCloud non sono interrogati perché richiedono una chiave personale. Per ogni brano c'è anche la ricerca su YouTube. I tuoi file non lasciano mai il tuo dispositivo. Un controllo fatto in anticipo segna quali brani hanno l'anteprima: quelli senza hanno il tasto play tratteggiato e non entrano nella coda. Riddimario conserva solo questa informazione e il collegamento al brano su Apple Music, mai l'audio.</p>
     <h2>Le tue aggiunte</h2>
     <p>BPM, tonalità, preferiti, set e correzioni di riddim e genere sono salvati in questo browser. Dalla pagina Libreria puoi farne una copia e ripristinarla altrove.</p>
     <h2>Immagini</h2>
@@ -1908,7 +2038,7 @@ function aboutEn(m, o, st, byYear) {
     <p>To link tunes to these archives Riddimario compares artist and title with ${a('https://musicbrainz.org', 'MusicBrainz')}, including alternative spellings of artist names. If the same artist recorded the same title on different riddims, and not on versions of the same one, the BPM and key of that tune are not used, and its plays go to one of the two only if the title or the artists tell which: otherwise they go to neither.${m.online ? ` Coverage on ${esc(longDate(o.built))}: plays for ${fmt(o.tunes_with_listens)} tunes and ${fmt(o.riddims_with_listens)} riddims, BPM for ${fmt(o.riddims_with_bpm)} riddims, keys for ${fmt(o.riddims_with_key)}.` : ''}</p>
     <p>Deezer publishes a popularity index for each tune, but its terms do not allow storing the data in an archive: so it is not used for plays. Nor is it used for previews, which it allows only in its own player.</p>
     <h2>Listening</h2>
-    <p>The play button starts with your own files, if you have connected your library; otherwise it looks for a 30-second preview in the Apple Music catalogue. It only accepts the same recording, with matching title and artist and no remixes or live versions, and prefers the record named after the riddim; the player tells you which record it comes from. Spotify, YouTube and SoundCloud are not queried because they require a personal key. Every tune also has a YouTube search. Your files never leave your device.</p>
+    <p>The play button starts with your own files, if you have connected your library; otherwise it looks for a 30-second preview in the Apple Music catalogue. It only accepts the same recording, with matching title and artist and no remixes or live versions, and prefers the record named after the riddim; the player tells you which record it comes from. Spotify, YouTube and SoundCloud are not queried because they require a personal key. Every tune also has a YouTube search. Your files never leave your device. Tunes are checked in advance for a preview: those without one have a dashed play button and stay out of the queue. Riddimario keeps only this information and the link to the tune on Apple Music, never the audio.</p>
     <h2>What you add</h2>
     <p>BPM, keys, favourites, sets and your corrections of riddims and genres are saved in this browser. From the Library page you can save a copy and restore it elsewhere.</p>
     <h2>Images</h2>
@@ -1931,7 +2061,7 @@ function show(v) {
   if (S.view && S.view !== v) scrollTo(0, 0);
   S.view = v;
   $$('.view').forEach(s => { s.hidden = s.id !== 'v-' + v; });
-  $$('#nav a').forEach(a => a.setAttribute('aria-current', a.dataset.v === v ? 'page' : 'false'));
+  $$('#nav a').forEach(a => a.setAttribute('aria-current', a.dataset.v === (v === 'brano' ? 'riddim' : v) ? 'page' : 'false'));
   if (v === 'set') renderSet();
   if (v === 'libreria') renderLibrary();
   if (v === 'fonti') renderFonti();
@@ -1958,8 +2088,19 @@ function route() {
   let m;
   const prev = S.prevHash; S.prevHash = h;
   S.backable = false;
+  // dalla pagina di un brano si torna indietro esattamente dov'eri nell'elenco
+  const tune = /^brano-/;
+  if (tune.test(h) && !tune.test(prev || '') && S.view) S.from = { h: prev, view: S.view, y: scrollY, title: document.title };
+  else if (S.from && S.from.h === h && tune.test(prev || '')) {
+    const f = S.from; S.from = null;
+    show(f.view); document.title = f.title;
+    if (f.view === 'riddim' && S.curR) renderTunes();
+    scrollTo(0, f.y); requestAnimationFrame(() => scrollTo(0, f.y));
+    return;
+  }
   if ((m = h.match(/^riddim-(\d+)$/))) { S.backable = prev === '' && S.view === 'riddim'; show('riddim'); openRiddim(+m[1]); focusDetail('#r-detail', ' riddim'); if (!D.rById.has(+m[1])) lost('', L('Questo riddim non esiste: ecco l\'archivio completo.', 'This riddim does not exist: here is the full archive.')); }
   else if ((m = h.match(/^artista-(\d+)$/))) { S.backable = prev === 'artisti'; show('artisti'); openPerson(+m[1]); focusDetail('#a-detail', ''); if (!D.P.has(+m[1])) lost('#artisti', L('Questa scheda non esiste: cerca un nome nell\'elenco.', 'This page does not exist: search for a name in the list.')); }
+  else if ((m = h.match(/^brano-(\d+)$/))) { show('brano'); openTune(+m[1]); scrollTo(0, 0); if (S.curT) focusDetail('#t-detail', ' · ' + names(D.tById.get(S.curT).artists)); else { lost('', L('Questo brano non esiste: ecco l\'archivio completo.', 'This tune does not exist: here is the full archive.')); show('riddim'); openRiddim(null); } }
   else if ((m = h.match(/^classifiche(?:-artista-(\d+))?$/))) {
     if (m[1] && D.P.has(+m[1])) {
       Object.assign(C, { who: +m[1], style: '', per: '', from: '', to: '', scene: '' });
@@ -1993,7 +2134,7 @@ function suggest() {
   const row = (href, lead, name, sub) => `<li role="option" aria-selected="false" data-go="${href}">${lead}<span><b>${esc(name)}</b> <span class="m">${sub}</span></span></li>`;
   const html = rs.map(r => row(`#riddim-${r.id}`, disc(r.style), r.name, `${L('riddim', 'riddim')} · ${r.year || noYear()} · ${plur(r.tunes, 'brano', 'brani')}`)).join('')
     + ps.map(p => row(`#artista-${p.id}`, '<span class="who" aria-hidden="true"></span>', p.name, `${L('artista', 'artist')} · ${plur(p.nt + p.np, 'brano', 'brani')}`)).join('')
-    + ts.map(t => row(`#riddim-${t.riddim}`, '<span class="note" aria-hidden="true">♪</span>', t.title, `${esc(names(t.artists) || unkArtist())} · ${L('su', 'on')} ${rName(t.riddim)}`)).join('');
+    + ts.map(t => row(`#brano-${t.id}`, '<span class="note" aria-hidden="true">♪</span>', t.title, `${esc(names(t.artists) || unkArtist())} · ${L('su', 'on')} ${rName(t.riddim)}`)).join('');
   if (!html) return closeSug();
   box.innerHTML = html + `<li role="option" aria-selected="false" data-go="" class="all">${L('Vedi tutti i risultati', 'See all results')} ↓</li>`;
   $$('li', box).forEach((li, i) => { li.id = 'sg' + i; });
@@ -2038,13 +2179,15 @@ function setLang(k) {
   if (S.curR) renderTunes();
   openPerson(S.curP, true);
   show(S.view);
-  const h1 = S.view === 'riddim' && S.curR ? $('#r-detail h1') : S.view === 'artisti' && S.curP ? $('#a-detail h1') : null;
-  if (h1) document.title = `${h1.textContent}${S.view === 'riddim' ? ' riddim' : ''} · Riddimario`;
+  if (S.view === 'brano') openTune(S.curT);
+  const h1 = S.view === 'riddim' && S.curR ? $('#r-detail .title') : S.view === 'artisti' && S.curP ? $('#a-detail .title') : S.view === 'brano' ? $('#t-detail .title') : null;
+  if (h1) document.title = `${h1.textContent}${S.view === 'riddim' ? ' riddim' : S.view === 'brano' ? ' · ' + names(D.tById.get(S.curT).artists) : ''} · Riddimario`;
   if (!$('#player').hidden) showPlayer(D.tById.get(P.q[P.pos]), P.src, P.tap);
   setHeaderVar(); scrollTo(0, y);
 }
-async function shareRiddim(r) {
-  const url = location.href.split(/[?#]/)[0] + '#riddim-' + r.id, title = `${r.name} riddim · Riddimario`;
+const shareRiddim = r => shareLink('#riddim-' + r.id, `${r.name} riddim · Riddimario`);
+async function shareLink(hash, title) {
+  const url = location.href.split(/[?#]/)[0] + hash;
   if (navigator.share && matchMedia('(pointer:coarse)').matches) { try { await navigator.share({ title, url }); return; } catch (e) { if (e && e.name === 'AbortError') return; } }
   copyText(url, L('Link copiato: incollalo dove vuoi', 'Link copied: paste it anywhere'));
 }
@@ -2114,14 +2257,17 @@ function bind() {
     if (e.target.closest('[data-clearyear]')) { F.from = ''; F.to = ''; writeFilters(); refresh(); return; }
     const fx = e.target.closest('[data-fix]');
     if (fx) { openFix(+fx.dataset.fix); return; }
+    const mo = e.target.closest('[data-more]');
+    if (mo) { toggleMore(+mo.dataset.more); return; }
     const el = e.target.closest('[data-play],[data-add],[data-back],[data-sadd],[data-sp],[data-su],[data-sd],[data-sx],[data-qi]');
     if (!el) return;
     if (el.dataset.play) {
       const tid = +el.dataset.play;
       const row = el.closest('tbody');
       const ids = row ? $$('tr[data-t]', row).map(tr => +tr.dataset.t) : [tid];
-      const start = Math.max(0, ids.indexOf(tid)), from = Math.max(0, start - 50);
-      P.q = ids.slice(from, from + 400); playAt(start - from);
+      const q = ids.filter(id => id === tid || playable(id)); // i brani senza anteprima non entrano nella coda
+      const start = Math.max(0, q.indexOf(tid)), from = Math.max(0, start - 50);
+      P.q = q.slice(from, from + 400); P.miss = 0; playAt(start - from);
     } else if (el.dataset.add) {
       const added = toggleInSet(+el.dataset.add);
       el.classList.toggle('on', added); el.textContent = added ? '✓' : '+';
@@ -2134,7 +2280,8 @@ function bind() {
     } else if (el.dataset.sadd) {
       toggleInSet(+el.dataset.sadd); renderSet();
     } else if (el.dataset.sp !== undefined) {
-      P.q = curSet().items.slice(); playAt(+el.dataset.sp);
+      const items = curSet().items, tid = items[+el.dataset.sp];
+      P.q = items.filter(id => id === tid || playable(id)); P.miss = 0; playAt(P.q.indexOf(tid));
     } else if (el.dataset.su !== undefined || el.dataset.sd !== undefined) {
       const it = curSet().items;
       const i = +(el.dataset.su ?? el.dataset.sd), j = el.dataset.su !== undefined ? i - 1 : i + 1;
@@ -2159,6 +2306,7 @@ function bind() {
     toast(from === t.riddim ? L('Il brano è già su questo riddim.', 'The tune is already on this riddim.') : `${quot(esc(t.title))} ${L('ora è su', 'is now on')} <a href="#riddim-${t.riddim}">${rName(t.riddim)}</a>.`);
     if (S.curR && S.view === 'riddim') { const y = scrollY; openRiddim(S.curR); scrollTo(0, y); }
     if (S.view === 'artisti' && S.curP) openPerson(S.curP);
+    if (S.view === 'brano' && S.curT) { const y = scrollY; openTune(S.curT); scrollTo(0, y); }
     if (S.view === 'set') renderSet();
     renderList(true);
     const back = $(`#v-${S.view} [data-fix="${tid}"]`) || $(`#v-${S.view} .title`);
@@ -2174,6 +2322,7 @@ function bind() {
     const id = e.target.id;
     if (id === 'd-tfix') { S.fixing = e.target.checked; renderTunes(); }
     if (id === 'd-tq' || id === 'd-tkind' || id === 'd-tsort' || id === 'd-tfam') renderTunes();
+    if (/^d-t(q|kind|sort|fam)$/.test(id)) tunesTop();
     if (id === 'd-bpm' || id === 'd-key') {
       const rid = S.curR;
       const u = U.rk[rid] || {};
@@ -2205,6 +2354,17 @@ function bind() {
       e.target.textContent = favLabel(on); e.target.setAttribute('aria-pressed', String(on));
       if (F.fav) renderTimeline();
       renderList(true);
+    } else if (e.target.id === 'd-totunes') {
+      scrollToEl($('.tunes-h'), calm());
+    } else if (e.target.closest('#d-tpv')) {
+      const x = $('#d-jump').scrollLeft;
+      S.pvOnly = !S.pvOnly; renderTunes(); $('#d-jump').scrollLeft = x; $('#d-tpv').focus({ preventScroll: true }); tunesTop();
+    } else if (e.target.id === 'd-topt') {
+      const on = $('#d-tools').classList.toggle('open');
+      e.target.setAttribute('aria-expanded', String(on));
+    } else if (e.target.closest('[data-jump]')) {
+      const g = $('#g-' + e.target.closest('[data-jump]').dataset.jump);
+      if (g) scrollTo({ top: g.getBoundingClientRect().top + scrollY - toolsBottom(), behavior: 'auto' });
     } else if (e.target.closest('#d-share')) {
       shareRiddim(r);
     } else if (e.target.closest('#d-playall,#d-play')) {
@@ -2217,6 +2377,18 @@ function bind() {
     } else if (e.target.id === 'd-m3u') {
       exportM3U(detailTunes().ts.map(t => t.id), r.name + ' riddim');
     }
+  });
+
+  // pagina del brano
+  $('#t-detail').addEventListener('click', e => {
+    const t = D.tById.get(S.curT);
+    if (!t) return;
+    if (e.target.id === 't-set') {
+      const added = toggleInSet(t.id);
+      e.target.textContent = added ? '✓ ' + L('Nel set', 'In the set') : '+ ' + setLabel(false);
+      e.target.setAttribute('aria-pressed', String(added));
+      toast(added ? `${L('Aggiunto a', 'Added to')} ${quot(esc(curSet().name))}` : L('Tolto dal set', 'Removed from the set'), 1800);
+    } else if (e.target.closest('#t-share')) shareLink('#brano-' + t.id, `${t.title} — ${names(t.artists)} · Riddimario`);
   });
 
   // artisti
