@@ -703,7 +703,7 @@ function moreRow(t) {
   return `<tr class="tm"><td colspan="6"><p class="m">${info}</p><div class="lk">
     <a class="btnlink" href="#brano-${t.id}">${L('Pagina del brano', 'Tune page')}</a>
     ${apple ? `<a class="btnlink" href="${apple}" target="_blank" rel="noopener">Apple Music</a>` : ''}
-    <a class="btnlink" href="${yt(names(t.artists) + ' ' + t.title)}" target="_blank" rel="noopener">${L('Cerca su YouTube', 'Search on YouTube')}</a>
+    ${ytLink(t, 'btnlink')}
     <button type="button" class="ghost" data-fix="${t.id}">${L('Riddim sbagliato?', 'Wrong riddim?')}</button></div></td></tr>`;
 }
 function toggleMore(id) {
@@ -714,6 +714,7 @@ function toggleMore(id) {
     tr.classList.toggle('open', on); $('.mo', tr).setAttribute('aria-expanded', String(on));
     if (on) tr.insertAdjacentHTML('afterend', moreRow(t)); else if (nx && nx.classList.contains('tm')) nx.remove();
   }
+  if (S.open.has(id)) discs().then(() => { ytSync(); checkVideo(t); });
 }
 const tuneHead = second => `<thead><tr><th><span class="vh">${L('Ascolta', 'Play')}</span></th><th>${L('Anno', 'Year')}</th><th>${second}</th><th class="lab">${L('Etichetta', 'Label')}</th><th class="mx">${L('BPM e tonalità', 'BPM and key')}</th><th></th></tr></thead>`;
 
@@ -1044,9 +1045,9 @@ function openTune(id) {
     ${same.length ? `<h3>${L(`Altri brani su ${esc(r.name)}`, `More tunes on ${esc(r.name)}`)}</h3>${table(same, L('Brano e artista', 'Tune and artist'))}<p><a class="btnlink" href="#riddim-${r.id}">${L('Vedi tutti', 'See all')} (${fmt(r.tunes)})</a></p>` : ''}
     ${other.length ? `<h3>${L('Dagli stessi artisti', 'By the same artists')}</h3>${table(other, L('Brano e riddim', 'Tune and riddim'), true)}` : ''}
     <p><button type="button" class="link" data-fix="${id}">${L('Il riddim è sbagliato? Correggilo', 'Wrong riddim? Correct it')}</button></p>`;
-  if (!DG.map) discs().then(() => { if (S.curT === id) $('#t-links').innerHTML = tuneLinks(t); checkVideo(t); }); else checkVideo(t);
+  if (!DG.map) discs().then(() => { if (S.curT === id) $('#t-links').innerHTML = tuneLinks(t); ytSync(); checkVideo(t); }); else checkVideo(t);
 }
-// dischi e video da Discogs: il file si carica solo quando serve, alla prima pagina di un brano
+// dischi e video da Discogs: il file si carica solo quando serve (pagina o dettagli di un brano, classifiche)
 const DG = { map: null, wait: null };
 function discs() {
   if (!DG.wait) DG.wait = fetchJSON('discogs.json', () => {}).then(rows => {
@@ -1057,6 +1058,30 @@ function discs() {
   }).catch(() => { DG.wait = null; });
   return DG.wait;
 }
+// link a YouTube di un brano: il video se è noto, altrimenti la ricerca. Nasce con quello che si sa già; ytSync lo aggiorna
+function ytOf(t) {
+  const x = DG.map && DG.map.get(t.id);
+  return x && x.video ? { href: 'https://www.youtube.com/watch?v=' + x.video, txt: L('Video su YouTube', 'Video on YouTube') }
+    : { href: yt(names(t.artists) + ' ' + t.title), txt: L('Cerca su YouTube', 'Search on YouTube') };
+}
+function ytLink(t, cls = '') {
+  const y = ytOf(t), ib = cls === 'ib';
+  return `<a${cls ? ` class="${cls}"` : ''} data-yt="${t.id}" href="${esc(y.href)}" target="_blank" rel="noopener"${ib ? ` title="${y.txt}" aria-label="${y.txt}: ${esc(t.title)}"` : ''}>${ib ? 'YT' : y.txt}</a>`;
+}
+function ytSync() {
+  for (const a of $$('a[data-yt]')) {
+    const t = D.tById.get(+a.dataset.yt);
+    if (!t) continue;
+    const y = ytOf(t);
+    a.href = y.href;
+    if (a.classList.contains('ib')) { a.title = y.txt; a.setAttribute('aria-label', `${y.txt}: ${t.title}`); } else a.textContent = y.txt;
+  }
+}
+// nelle classifiche il video si controlla solo quando ci si avvicina al tasto, non per tutta la lista
+for (const ev of ['pointerover', 'focusin']) document.addEventListener(ev, e => {
+  const a = e.target.closest && e.target.closest('a.ib[data-yt]'), t = a && D.tById.get(+a.dataset.yt);
+  if (t) checkVideo(t);
+});
 function tuneLinks(t) {
   const apple = storeUrl(t), x = DG.map && DG.map.get(t.id), ext = (u, txt, c = '') => `<a class="btnlink${c}" href="${esc(u)}" target="_blank" rel="noopener">${txt}</a>`;
   const kind = x && { v: L('Vinile', 'Vinyl'), c: 'CD', k: L('Cassetta', 'Cassette') }[x.kind];
@@ -1072,10 +1097,11 @@ function tuneLinks(t) {
 // un video tolto da YouTube ha una miniatura di riserva larga 120 punti: in quel caso si torna alla ricerca
 function checkVideo(t) {
   const x = DG.map && DG.map.get(t.id);
-  if (!x || !x.video) return;
+  if (!x || !x.video || x.seen) return;
+  x.seen = true;
   const im = new Image();
   im.referrerPolicy = 'no-referrer';
-  im.onload = () => { if (im.naturalWidth > 120) return; x.video = ''; if (S.curT === t.id) $('#t-links').innerHTML = tuneLinks(t); };
+  im.onload = () => { if (im.naturalWidth > 120) return; x.video = ''; if (S.curT === t.id && $('#t-links')) $('#t-links').innerHTML = tuneLinks(t); ytSync(); };
   im.src = `https://i.ytimg.com/vi/${x.video}/mqdefault.jpg`;
 }
 
@@ -1686,7 +1712,8 @@ async function playAt(pos, dir = 1) {
     const why = busy ? L('Apple Music non accetta altre richieste per ora: riprova tra un minuto.', 'Apple Music is not accepting more requests right now: try again in a minute.')
       : tired ? L('Dodici brani di fila senza anteprima: mi fermo qui. Premi avanti per continuare.', 'Twelve tunes in a row without a preview: stopping here. Press next to carry on.') : offline ? L('Le anteprime non si caricano: controlla la connessione. Dentro claude.ai sono bloccate: funzionano sul sito nicdalic.github.io/riddimario-web.', 'Previews are not loading: check your connection. They are blocked inside claude.ai: they work on nicdalic.github.io/riddimario-web.') : L('Nessuna anteprima trovata per questo brano.', 'No preview found for this tune.');
     const skip = P.q.length > 1 && pos + dir >= 0 && pos + dir < P.q.length && !offline && !busy && !tired;
-    if (!skip) toast(`${esc(why)} <a href="${yt(names(t.artists) + ' ' + t.title)}" target="_blank" rel="noopener">${L('Cercalo su YouTube', 'Search on YouTube')}</a>`, 6000);
+    if (!skip) toast(`${esc(why)} ${ytLink(t)}`, 6000);
+    if (!skip) discs().then(() => { ytSync(); checkVideo(t); });
     audio.removeAttribute('src'); audio.load();
     showPlayer(t, 'none');
     if (skip) setTimeout(() => { if (my === P.tok) playAt(pos + dir, dir); }, 250);
@@ -1861,7 +1888,6 @@ function renderChart() {
     const prods = r.producers.slice(0, 2).map(p => esc((D.P.get(p) || {}).name || '')).filter(Boolean).join(', ');
     const flags = (t.flags & 1 ? `<span class="flag o">${L('originale', 'original')}</span>` : '') + (e ? `<span class="flag l">${inLib()}</span>` : '');
     const artists = t.artists.map(a => `<a href="#artista-${a}">${esc((D.P.get(a) || {}).name || '?')}</a>`).join(' & ') || `<span class="m">${unkArtist()}</span>`;
-    const q = names(t.artists) + ' ' + t.title;
     return `<tr data-t="${t.id}">
       <td class="rk">${i + 1}</td>
       <td class="rd"><a href="#riddim-${r.id}"><b>${esc(r.name)}</b></a> <span class="m nw">· ${r.year || noYear()}</span><br><span class="m">${dot(r.style)} ${esc(styleName(r.style))}${prods ? ' · ' + prods : ''}${own ? ` <span class="own nw">· ${plur(own, 'tuo file', 'tuoi file')}</span>` : ''}</span></td>
@@ -1869,8 +1895,9 @@ function renderChart() {
       <td class="mt"${m >= 10000 ? ` title="${plur(m, ...cr.unit)}"` : ''}><b>${short(m)}</b><span class="m"> ${noun(m, ...cr.unit)}</span></td>
       <td class="act"><button type="button" class="ib${canPlay(t) === 0 ? ' no' : ''}" data-play="${t.id}" aria-label="${L('Ascolta', 'Play')} ${esc(t.title)}${canPlay(t) === 0 ? L(' (nessuna anteprima)', ' (no preview)') : ''}">${icon('play')}</button>
         <button type="button" class="ib${inSet.has(t.id) ? ' on' : ''}" data-add="${t.id}" aria-pressed="${inSet.has(t.id)}" aria-label="${setLabel(inSet.has(t.id))}">${inSet.has(t.id) ? '✓' : '+'}</button>
-        <a class="ib" href="${yt(q)}" target="_blank" rel="noopener" aria-label="${L('Cerca su YouTube', 'Search on YouTube')}: ${esc(t.title)}">YT</a></td></tr>`;
+        ${ytLink(t, 'ib')}</td></tr>`;
   }).join('') : `<tr><td colspan="5"><div class="empty">${L('Nessun riddim con questi filtri', 'No riddims match these filters')}${who ? ` ${L('per', 'for')} ${esc(who.name)}` : ''}. ${L('Prova ad allargare il periodo o a togliere il genere.', 'Try a wider period or remove the genre.')}</div></td></tr>`;
+  if (out.length && !DG.map) discs().then(ytSync);
 }
 function renderWho() {
   const v = $('#c-who').value;
@@ -2013,13 +2040,13 @@ function renderFonti() {
     <h2>Ascolto</h2>
     <p>Il tasto play suona prima i tuoi file, se hai collegato la libreria; altrimenti cerca un'anteprima di 30 secondi nel catalogo Apple Music. Accetta solo la stessa incisione, con titolo e artista uguali e senza remix o versioni dal vivo, e preferisce il disco intitolato al riddim; il lettore scrive da quale disco viene. Spotify, YouTube e SoundCloud non sono interrogati perché richiedono una chiave personale. I tuoi file non lasciano mai il tuo dispositivo. Un controllo fatto in anticipo segna quali brani hanno l'anteprima: quelli senza hanno il tasto play tratteggiato e non entrano nella coda. Riddimario conserva solo questa informazione e il collegamento al brano su Apple Music, mai l'audio.</p>
     <h2>Dischi e video</h2>
-    <p>Il disco di riferimento e il video YouTube nella pagina del brano vengono dall'archivio mensile di <a href="https://www.discogs.com" target="_blank" rel="noopener">Discogs</a> (dicembre 2026, CC0). L'abbinamento è automatico: stesso titolo, stesso artista e stesso tipo di versione, con precedenza a etichetta e anno uguali e al vinile. Può indicare una ristampa o una raccolta, quindi controlla sempre il disco prima di comprare. I video li hanno collegati gli utenti di Discogs; se uno non è più su YouTube resta la ricerca. Dove manca un abbinamento ci sono solo le ricerche.</p>
+    <p>Il disco di riferimento nella pagina del brano e i link ai video YouTube vengono dall'archivio mensile di <a href="https://www.discogs.com" target="_blank" rel="noopener">Discogs</a> (dicembre 2026, CC0). L'abbinamento è automatico: stesso titolo, stesso artista e stesso tipo di versione, con precedenza a etichetta e anno uguali e al vinile. Può indicare una ristampa o una raccolta, quindi controlla sempre il disco prima di comprare. I video li hanno collegati gli utenti di Discogs; se uno non è più su YouTube resta la ricerca. Dove manca un abbinamento ci sono solo le ricerche.</p>
     <h2>Le tue aggiunte</h2>
     <p>BPM, tonalità, preferiti, set e correzioni di riddim e genere sono salvati in questo browser. Dalla pagina Libreria puoi farne una copia e ripristinarla altrove.</p>
     <h2>Immagini</h2>
     <p>Il sound system in apertura è un'illustrazione generata con Canva. Le altre immagini sono fotografie a licenza libera, rielaborate come stampe serigrafiche. Leone di Giuda: <a href="https://commons.wikimedia.org/w/index.php?curid=21918840" target="_blank" rel="noopener">A. Davey</a> (<a href="https://creativecommons.org/licenses/by/2.0/" target="_blank" rel="noopener">CC BY 2.0</a>). Giradischi: <a href="https://commons.wikimedia.org/wiki/File:Plattenspieler_Technics_SL-1200MK2.jpg" target="_blank" rel="noopener">Fst76</a> (<a href="https://creativecommons.org/licenses/by/3.0/" target="_blank" rel="noopener">CC BY 3.0</a>). Due piatti e mixer: <a href="https://commons.wikimedia.org/wiki/File:Turntables_and_mixer.jpg" target="_blank" rel="noopener">Baskoner</a> (<a href="https://creativecommons.org/licenses/by/3.0/" target="_blank" rel="noopener">CC BY 3.0</a>). Microfono e dischi: rawpixel (CC0). Banco di missaggio: Pixel.la (CC0).</p>
     <h2>Privacy</h2>
-    <p>Riddimario non ha account, cookie o strumenti di tracciamento. Il sito è ospitato da GitHub Pages; i caratteri tipografici arrivano da Google Fonts; quando premi play su un brano che non hai in libreria, il titolo e l'artista vengono cercati nel catalogo Apple; quando apri la pagina di un brano con un video, la sua miniatura viene chiesta a YouTube per sapere se il video c'è ancora. Questi servizi ricevono il tuo indirizzo IP, come ogni sito che visiti.</p>`;
+    <p>Riddimario non ha account, cookie o strumenti di tracciamento. Il sito è ospitato da GitHub Pages; i caratteri tipografici arrivano da Google Fonts; quando premi play su un brano che non hai in libreria, il titolo e l'artista vengono cercati nel catalogo Apple; quando apri la pagina o i dettagli di un brano con un video, o ti avvicini al suo tasto YT nelle classifiche, la sua miniatura viene chiesta a YouTube per sapere se il video c'è ancora. Questi servizi ricevono il tuo indirizzo IP, come ogni sito che visiti.</p>`;
 }
 
 // la stessa pagina in inglese
@@ -2074,13 +2101,13 @@ function aboutEn(m, o, st, byYear) {
     <h2>Listening</h2>
     <p>The play button starts with your own files, if you have connected your library; otherwise it looks for a 30-second preview in the Apple Music catalogue. It only accepts the same recording, with matching title and artist and no remixes or live versions, and prefers the record named after the riddim; the player tells you which record it comes from. Spotify, YouTube and SoundCloud are not queried because they require a personal key. Your files never leave your device. Tunes are checked in advance for a preview: those without one have a dashed play button and stay out of the queue. Riddimario keeps only this information and the link to the tune on Apple Music, never the audio.</p>
     <h2>Records and videos</h2>
-    <p>The reference record and the YouTube video on a tune's page come from the monthly ${a('https://www.discogs.com', 'Discogs')} data dump (December 2026, CC0). Matching is automatic: same title, same artist and same type of version, giving priority to a matching label and year and to vinyl. It may point to a reissue or a compilation, so always check the record before buying. The videos were linked by Discogs users; if one is no longer on YouTube, the search remains. Where there is no match you only get the searches.</p>
+    <p>The reference record on a tune's page and the links to YouTube videos come from the monthly ${a('https://www.discogs.com', 'Discogs')} data dump (December 2026, CC0). Matching is automatic: same title, same artist and same type of version, giving priority to a matching label and year and to vinyl. It may point to a reissue or a compilation, so always check the record before buying. The videos were linked by Discogs users; if one is no longer on YouTube, the search remains. Where there is no match you only get the searches.</p>
     <h2>What you add</h2>
     <p>BPM, keys, favourites, sets and your corrections of riddims and genres are saved in this browser. From the Library page you can save a copy and restore it elsewhere.</p>
     <h2>Images</h2>
     <p>The sound system on the home page is an illustration generated with Canva. The other images are freely licensed photographs, reworked as screenprints. Lion of Judah: <a href="https://commons.wikimedia.org/w/index.php?curid=21918840" target="_blank" rel="noopener">A. Davey</a> (<a href="https://creativecommons.org/licenses/by/2.0/" target="_blank" rel="noopener">CC BY 2.0</a>). Turntable: <a href="https://commons.wikimedia.org/wiki/File:Plattenspieler_Technics_SL-1200MK2.jpg" target="_blank" rel="noopener">Fst76</a> (<a href="https://creativecommons.org/licenses/by/3.0/" target="_blank" rel="noopener">CC BY 3.0</a>). Two decks and mixer: <a href="https://commons.wikimedia.org/wiki/File:Turntables_and_mixer.jpg" target="_blank" rel="noopener">Baskoner</a> (<a href="https://creativecommons.org/licenses/by/3.0/" target="_blank" rel="noopener">CC BY 3.0</a>). Microphone and records: rawpixel (CC0). Mixing desk: Pixel.la (CC0).</p>
     <h2>Privacy</h2>
-    <p>Riddimario has no accounts, cookies or tracking. The site is hosted on GitHub Pages; the typefaces come from Google Fonts; when you press play on a tune you do not have in your library, its title and artist are looked up in the Apple catalogue; when you open the page of a tune with a video, its thumbnail is requested from YouTube to check that the video still exists. These services receive your IP address, like any site you visit.</p>`;
+    <p>Riddimario has no accounts, cookies or tracking. The site is hosted on GitHub Pages; the typefaces come from Google Fonts; when you press play on a tune you do not have in your library, its title and artist are looked up in the Apple catalogue; when you open the page or the details of a tune with a video, or point at its YT button in the charts, its thumbnail is requested from YouTube to check that the video still exists. These services receive your IP address, like any site you visit.</p>`;
 }
 
 /* ---------- navigazione ---------- */
