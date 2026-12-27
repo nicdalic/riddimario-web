@@ -1191,10 +1191,11 @@ function renderSet() {
 }
 /* ---------- set automatico (motore in lib/selecta.js) ---------- */
 const G = { ...{ start: 0, n: 15, dir: 'stay', run: 'juggle', pv: true, out: [], lock: [], rej: [] }, ...okObj(store.get('gen', {})) };
-const MX = { tunes: new Map(), pairs: new Map(), snd: new Map(), wait: null };
+const MX = { tunes: new Map(), pairs: new Map(), snd: new Map(), gen: new Map(), wait: null };
 // mixtape reali, suono di ogni incisione e mondo musicale di ogni brano: si caricano all'apertura del pannello; senza il suono non si propone nulla
 function mixes() {
-  if (!MX.wait) MX.wait = Promise.all([fetchJSON('mix.json', () => {}), fetchJSON('suono.json', () => {}), fetchJSON('mondi.json', () => {})]).then(([j, s, w]) => {
+  if (!MX.wait) MX.wait = Promise.all([fetchJSON('mix.json', () => {}), fetchJSON('suono.json', () => {}), fetchJSON('mondi.json', () => {}), fetchJSON('generi.json', () => {})]).then(([j, s, w, g]) => {
+    if (g.length === D.T.length * 3) MX.gen = new Map(D.T.map((t, i) => [t.id, Selecta.genre(g, i)]));
     const wd = new Map(w.map(r => [r[0], { o: r[1] < 0 ? null : r[1] / 100, w: r.slice(2).map(x => x / 100) }])), none = { o: null, w: null };
     MX.snd = new Map(s.map(r => [r[0], { ...(wd.get(r[0]) || none), bpm: r[1] / 10, y: r[2], v: r.length > 4 ? r.slice(4).map(x => x / 20) : null }]));
     MX.tunes = new Map(j.tunes); MX.pairs = new Map(j.pairs.map(([a, b, n]) => [a + '>' + b, n])); }).catch(() => { MX.wait = null; });
@@ -1207,8 +1208,11 @@ function gCtx(start) {
     if (!rs.has(id)) { const r = D.rById.get(id) || {}, m = riddimMix(id); rs.set(id, { year: r.year, fam: r.root, bpm: m.bpm, key: m.keyOk ? m.key : '' }); }
     return rs.get(id);
   };
-  return { start, tunes: D.T, rid, snd: MX.snd, can: canPlay, mx: MX.tunes, pairs: MX.pairs };
+  return { start, tunes: D.T, rid, snd: MX.snd, gen: id => MX.gen.get(id) || null, can: canPlay, mx: MX.tunes, pairs: MX.pairs };
 }
+// generi di registrazione, nell'ordine di tools/build_genre.py
+const GEN = [['ska', 'ska'], ['rocksteady', 'rocksteady'], ['early reggae', 'early reggae'], ['roots', 'roots'], ['rub-a-dub', 'rub-a-dub'], ['digital', 'digital'], ['ragga anni ’90', '’90s ragga'], ['dancehall', 'dancehall'], ['one drop', 'one drop'], ['soca', 'soca']];
+const genOf = t => { const k = Selecta.top(MX.gen.get(t.id)); return k < 0 ? '' : L(...GEN[k]); };
 // il passaggio tra due brani della proposta, misurato sulle incisioni e non sui riddim
 function gStep(a, b) {
   const x = MX.snd.get(a.id), y = MX.snd.get(b.id), same = a.riddim === b.riddim, parts = [];
@@ -1218,7 +1222,8 @@ function gStep(a, b) {
     const g = Selecta.felt(y.bpm) / Selecta.felt(x.bpm) - 1, p = Math.round(g * 100), d = Selecta.far(x.v, y.v), k = Selecta.kin(x.w, y.w);
     if (!same || p) parts.push(p ? `${p > 0 ? '+' : '−'}${Math.abs(p)}% BPM` : L('stesso BPM', 'same BPM'));
     if (Math.abs(g) > 0.08) cls = 'bad'; else if (Math.abs(g) > 0.045) cls = 'warn';
-    if (k !== null && k < 0.5) { parts.push(L('cambia genere', 'genre shift')); if (cls === 'ok') cls = 'warn'; }
+    const rec = Selecta.cut(MX.gen.get(a.id), MX.gen.get(b.id)), ga = genOf(a), gb = genOf(b);
+    if (rec !== null && rec > 0.3 && ga !== gb) { parts.push(L(`da ${ga} a ${gb}`, `${ga} to ${gb}`)); if (cls === 'ok') cls = 'warn'; } else if (k !== null && k < 0.5) { parts.push(L('cambia genere', 'genre shift')); if (cls === 'ok') cls = 'warn'; }
     if (d !== null && d > 1.2) { parts.push(L('suono diverso', 'different sound')); if (cls === 'ok') cls = 'warn'; }
   } else { parts.push(L('BPM non noto', 'BPM unknown')); cls = 'unk'; }
   if (a.year && b.year && Math.abs(a.year - b.year) > 8) parts.push(L(`${Math.abs(a.year - b.year)} anni di distanza`, `${Math.abs(a.year - b.year)} years apart`));
@@ -1238,7 +1243,7 @@ async function gMake(fresh) {
   const ctx = gCtx(start);
   G.out = Selecta.build(ctx, { n: G.n, dir: G.dir, run: G.run, pv: G.pv, fixed, avoid: new Set(G.rej) }).map(t => t.id);
   G.lock = fixed.map(([, t]) => t.id);
-  G.made = { n: G.n, pv: G.pv, blind: !MX.snd.has(start.id) };
+  G.made = { n: G.n, pv: G.pv, dir: G.dir, blind: !MX.snd.has(start.id) };
   gSave(); renderGen();
   scrollToEl($('#g-res'), !matchMedia('(prefers-reduced-motion:reduce)').matches);
 }
@@ -1257,10 +1262,13 @@ function renderGen() {
   $('#g-from').innerHTML = st ? `${L('Si parte da', 'Starting from')} <b>${esc(st.title)}</b> · ${esc(names(st.artists))}${st.year ? ' · ' + st.year : ''}` : '';
   const ts = gOut(), box = $('#g-res');
   if (!ts.length) { box.innerHTML = ''; return; }
-  const made = G.made || {}, nr = new Set(ts.map(t => t.riddim)).size;
+  const made = G.made || {}, nr = new Set(ts.map(t => t.riddim)).size, alike = made.dir === 'same', few = ts.length < (made.n || 0) && !made.cut;
+  const bs = ts.map(t => MX.snd.get(t.id)).filter(Boolean).map(x => Math.round(Selecta.felt(x.bpm))), lo = Math.min(...bs), hi = Math.max(...bs), gn = genOf(ts[0]);
   box.innerHTML = `<h2>${L('La proposta', 'The suggestion')}</h2>
     <p class="sub">${plur(ts.length, 'brano', 'brani')} ${L('su', 'on')} ${plur(nr, 'riddim', 'riddim')}. ${L('«Tieni» blocca un brano quando rifai la proposta, «Cambia» ne cerca un altro per quel posto.', '“Keep” holds a tune when you ask for another suggestion, “Change” finds another one for that spot.')}</p>
-    ${ts.length < (made.n || 0) && !made.cut ? `<p class="g-warn">${L(`Ho trovato solo ${plur(ts.length, 'brano adatto', 'brani adatti')} su ${made.n}.`, `I only found ${ts.length} suitable tunes out of ${made.n}.`)} ${made.pv ? L('Togli la spunta «Solo brani che posso ascoltare» per avere più scelta.', 'Untick “Only tunes I can listen to” for a wider choice.') : ''}</p>` : ''}
+    ${alike && gn && bs.length ? `<p class="g-line">${L('Genere', 'Genre')}: <b>${esc(gn)}</b> · ${lo === hi ? lo : `${lo}–${hi}`} BPM</p>` : ''}
+    ${alike && !gn ? `<p class="g-warn">${L('Del brano di partenza non conosco l’anno, quindi non posso garantire lo stesso genere.', 'I do not know the year of the starting tune, so I cannot guarantee the same genre.')}</p>` : ''}
+    ${few && alike ? `<p class="g-warn">${L(`Con questo genere e questo tempo ho trovato solo ${plur(ts.length, 'brano', 'brani')} su ${made.n}. Per averne di più scegli «Resta in zona»${made.pv ? ' o togli la spunta «Solo brani che posso ascoltare»' : ''}.`, `With this genre and tempo I only found ${ts.length} of ${made.n} tunes. For more, choose “Same vibe”${made.pv ? ' or untick “Only tunes I can listen to”' : ''}.`)}</p>` : few ? `<p class="g-warn">${L(`Ho trovato solo ${plur(ts.length, 'brano adatto', 'brani adatti')} su ${made.n}.`, `I only found ${ts.length} suitable tunes out of ${made.n}.`)} ${made.pv ? L('Togli la spunta «Solo brani che posso ascoltare» per avere più scelta.', 'Untick “Only tunes I can listen to” for a wider choice.') : ''}</p>` : ''}
     ${made.blind ? `<p class="g-warn">${L('Del brano di partenza non conosco il tempo misurato: uso quello del suo riddim, quindi il primo passaggio è meno sicuro.', 'I have no measured tempo for the starting tune, so I use its riddim’s: the first switch is less certain.')}</p>` : ''}
     <div class="set-actions"><button type="button" id="g-play">${icon('play')} ${L('Ascolta la proposta', 'Play the suggestion')}</button><button type="button" id="g-again" class="ghost">${L('Proponine un altro', 'Suggest another')}</button><button type="button" id="g-save">${L('Salva come nuovo set', 'Save as a new set')}</button></div>
     <ol class="slist gl">${ts.map((t, i) => {
@@ -2179,7 +2187,7 @@ function renderFonti() {
     <h2>Dischi e video</h2>
     <p>Il disco di riferimento nella pagina del brano e i link ai video YouTube vengono dall'archivio mensile di <a href="https://www.discogs.com" target="_blank" rel="noopener">Discogs</a> (dicembre 2026, CC0). L'abbinamento è automatico: stesso titolo, stesso artista e stesso tipo di versione, con precedenza a etichetta e anno uguali e al vinile. Può indicare una ristampa o una raccolta, quindi controlla sempre il disco prima di comprare. I video li hanno collegati gli utenti di Discogs; se uno non è più su YouTube resta la ricerca. Dove manca un abbinamento ci sono solo le ricerche.</p>
     <h2>Set automatici</h2>
-    <p>Da un brano di partenza Riddimario propone una scaletta, ragionando sulle singole incisioni: lo stesso riddim del 1968 e del 1991 sono due suoni diversi. Le regole vengono dallo studio di ${fmt(694)} mixtape e CD mixati dell'archivio Discogs: chi seleziona resta quasi sempre sulla stessa incisione (stesso anno nel 95% dei casi) e quando cambia riddim resta vicino per epoca, tempo e produttore. BPM e timbro dei brani vengono da AcousticBrainz. Per non saltare da un genere all'altro non basta l'etichetta «dancehall», che copre sia Luciano sia Bounty Killer: guardo quali artisti stanno negli stessi dischi, i generi assegnati a quei dischi su Discogs e chi altro canta sulla stessa incisione. Ogni brano deve legare con gli ultimi suonati, non solo con quello prima, e l'alternanza tra cantanti e deejay è dosata come nei mixtape. Un passaggio resta entro il 5% di BPM, salvo quando non c'è altra scelta, e tutto il set segue una linea di tempo, epoca e suono. La tonalità conta poco, come nei mixtape studiati. Entrano solo i brani di cui conosco il tempo. Se manca l'anno, lo stimo dalla carriera dell'artista. Le anteprime si ascoltano una dopo l'altra, senza mixaggio. È una bozza: l'ultima parola è tua.</p>
+    <p>Da un brano di partenza Riddimario propone una scaletta, ragionando sulle singole incisioni: lo stesso riddim del 1968 e del 1991 sono due suoni diversi. Le regole vengono dallo studio di ${fmt(694)} mixtape e CD mixati dell'archivio Discogs: chi seleziona resta quasi sempre sulla stessa incisione (stesso anno nel 95% dei casi) e quando cambia riddim resta vicino per epoca, tempo e produttore. BPM e timbro dei brani vengono da AcousticBrainz. Per non saltare da un genere all'altro non basta l'etichetta «dancehall», che copre sia Luciano sia Bounty Killer: guardo quali artisti stanno negli stessi dischi, i generi assegnati a quei dischi su Discogs e chi altro canta sulla stessa incisione. Ogni brano deve legare con gli ultimi suonati, non solo con quello prima, e l'alternanza tra cantanti e deejay è dosata come nei mixtape. Conta anche come sono registrati i brani: un rocksteady, un digital e un dancehall degli anni '90 suonano diversi anche allo stesso tempo. Il genere di registrazione viene dall'anno, dal suono misurato e, dopo il 1988, dal confronto con riddim one drop e dancehall noti; può sbagliare, soprattutto sulle ristampe. Con «Stesso genere e BPM» entrano solo brani dello stesso genere di registrazione, entro il 2,5% dal tempo di partenza; se non bastano la fascia arriva al 6%, ma il genere non cambia. Negli altri set un passaggio resta entro il 5% di BPM, salvo quando non c'è altra scelta, e tutto il set segue una linea di tempo, epoca e suono. La tonalità conta poco, come nei mixtape studiati. Entrano solo i brani di cui conosco il tempo. Se manca l'anno, lo stimo dalla carriera dell'artista. Le anteprime si ascoltano una dopo l'altra, senza mixaggio. È una bozza: l'ultima parola è tua.</p>
     <h2>Le tue aggiunte</h2>
     <p>BPM, tonalità, preferiti, set e correzioni di riddim e genere sono salvati in questo browser. Dalla pagina Libreria puoi farne una copia e ripristinarla altrove.</p>
     <h2>Immagini</h2>
@@ -2242,7 +2250,7 @@ function aboutEn(m, o, st, byYear) {
     <h2>Records and videos</h2>
     <p>The reference record on a tune's page and the links to YouTube videos come from the monthly ${a('https://www.discogs.com', 'Discogs')} data dump (December 2026, CC0). Matching is automatic: same title, same artist and same type of version, giving priority to a matching label and year and to vinyl. It may point to a reissue or a compilation, so always check the record before buying. The videos were linked by Discogs users; if one is no longer on YouTube, the search remains. Where there is no match you only get the searches.</p>
     <h2>Automatic sets</h2>
-    <p>From a starting tune, Riddimario suggests a running order, working with individual recordings: the same riddim in 1968 and in 1991 makes two different sounds. The rules come from studying ${fmt(694)} mixtapes and mixed CDs in the Discogs data dump: selectors nearly always stay on the same recording of a riddim (same year 95% of the time) and, when they switch riddims, stay close in era, tempo and producer. BPM and timbre come from AcousticBrainz. The “dancehall” label alone cannot stop a set jumping between genres, since it covers both Luciano and Bounty Killer. So I look at which artists share the same records, the genres given to those records on Discogs, and who else sings on the same recording of a riddim. Each tune has to fit the last few played, not just the one before, and singers and deejays alternate about as often as on the mixtapes. A switch stays within 5% BPM unless there is no other choice, and the whole set follows one line of tempo, era and sound. Key counts for little, as in the mixtapes studied. Only tunes with a known tempo are used. When the year is missing, I estimate it from the artist’s career. Previews play one after the other, unmixed. It is a draft: the last word is yours.</p>
+    <p>From a starting tune, Riddimario suggests a running order, working with individual recordings: the same riddim in 1968 and in 1991 makes two different sounds. The rules come from studying ${fmt(694)} mixtapes and mixed CDs in the Discogs data dump: selectors nearly always stay on the same recording of a riddim (same year 95% of the time) and, when they switch riddims, stay close in era, tempo and producer. BPM and timbre come from AcousticBrainz. The “dancehall” label alone cannot stop a set jumping between genres, since it covers both Luciano and Bounty Killer. So I look at which artists share the same records, the genres given to those records on Discogs, and who else sings on the same recording of a riddim. Each tune has to fit the last few played, not just the one before, and singers and deejays alternate about as often as on the mixtapes. The way tunes were recorded matters too: a rocksteady, a digital and a ’90s dancehall tune sound different even at the same tempo. The recording genre comes from the year, the measured sound and, after 1988, a comparison with known one drop and dancehall riddims; it can be wrong, especially on reissues. “Same genre and BPM” only uses tunes of the same recording genre, within 2.5% of the starting tempo; if there are not enough, the range widens to 6%, but the genre stays the same. In the other sets a switch stays within 5% BPM unless there is no other choice, and the whole set follows one line of tempo, era and sound. Key counts for little, as in the mixtapes studied. Only tunes with a known tempo are used. When the year is missing, I estimate it from the artist’s career. Previews play one after the other, unmixed. It is a draft: the last word is yours.</p>
     <h2>What you add</h2>
     <p>BPM, keys, favourites, sets and your corrections of riddims and genres are saved in this browser. From the Library page you can save a copy and restore it elsewhere.</p>
     <h2>Images</h2>
