@@ -1090,9 +1090,9 @@ function tuneLinks(t) {
   if (apple) found.push(ext(apple, 'Apple Music', ' main'));
   if (x && x.video) found.push(ext('https://www.youtube.com/watch?v=' + x.video, L('Video su YouTube', 'Video on YouTube'), ' main" id="t-video'));
   if (x && kind) found.push(ext(x.master ? `https://www.discogs.com/sell/list?master_id=${x.master}` : 'https://www.discogs.com/sell/release/' + x.disc, L('Copie in vendita su Discogs', 'Copies for sale on Discogs'), ' main'));
-  const rest = searchLinks(t).filter(([n]) => !(n === 'Discogs' && x) && !(n === 'YouTube' && x && x.video));
+  const rest = searchLinks(t).filter(([n]) => !(n === 'Discogs' && x && x.disc) && !(n === 'YouTube' && x && x.video));
   return `${found.length ? `<p class="lk">${found.join(' ')}</p>` : ''}
-    ${x ? `<p class="m">${L('Disco di riferimento:', 'Reference record:')} <a href="https://www.discogs.com/release/${x.disc}" target="_blank" rel="noopener">${[kind || L('altro formato', 'other format'), x.year].filter(Boolean).join(', ')}</a> · ${L('dati Discogs', 'data from Discogs')}</p>` : ''}
+    ${x && x.disc ? `<p class="m">${L('Disco di riferimento:', 'Reference record:')} <a href="https://www.discogs.com/release/${x.disc}" target="_blank" rel="noopener">${[kind || L('altro formato', 'other format'), x.year].filter(Boolean).join(', ')}</a> · ${L('dati Discogs', 'data from Discogs')}</p>` : ''}
     <p class="lk"><span class="m">${L('Cerca su', 'Search on')}</span> ${rest.map(([n, u]) => ext(u, n)).join(' ')}</p>`;
 }
 // un video tolto da YouTube ha una miniatura di riserva larga 120 punti: in quel caso si torna alla ricerca
