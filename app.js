@@ -1190,11 +1190,12 @@ function renderSet() {
     ${fam.length ? `<h2>${L('Versioni della stessa famiglia', 'Versions in the same family')}</h2><div class="fam">${fam.map(f => `<a href="#riddim-${f.id}">${esc(f.name)} <span class="m">${f.year || ''} · ${f.tunes}</span></a>`).join('')}</div>` : ''}`;
 }
 /* ---------- set automatico (motore in lib/selecta.js) ---------- */
-const G = { ...{ start: 0, n: 15, dir: 'stay', run: 'juggle', pv: true, out: [], lock: [], rej: [] }, ...okObj(store.get('gen', {})) };
-const MX = { tunes: new Map(), pairs: new Map(), snd: new Map(), gen: new Map(), wait: null };
+const G = { ...{ start: 0, n: 15, dir: 'stay', nrg: 'even', run: 'juggle', pv: true, out: [], lock: [], rej: [] }, ...okObj(store.get('gen', {})) };
+const MX = { tunes: new Map(), pairs: new Map(), snd: new Map(), gen: new Map(), feel: new Map(), wait: null };
 // mixtape reali, suono di ogni incisione e mondo musicale di ogni brano: si caricano all'apertura del pannello; senza il suono non si propone nulla
 function mixes() {
-  if (!MX.wait) MX.wait = Promise.all([fetchJSON('mix.json', () => {}), fetchJSON('suono.json', () => {}), fetchJSON('mondi.json', () => {}), fetchJSON('generi.json', () => {})]).then(([j, s, w, g]) => {
+  if (!MX.wait) MX.wait = Promise.all([fetchJSON('mix.json', () => {}), fetchJSON('suono.json', () => {}), fetchJSON('mondi.json', () => {}), fetchJSON('generi.json', () => {}), fetchJSON('feel.json', () => {})]).then(([j, s, w, g, f]) => {
+    if (f.length === s.length * 7) MX.feel = new Map(s.map((r, i) => [r[0], Selecta.feel(f, i)]));
     if (g.length === D.T.length * 3) MX.gen = new Map(D.T.map((t, i) => [t.id, Selecta.genre(g, i)]));
     const wd = new Map(w.map(r => [r[0], { o: r[1] < 0 ? null : r[1] / 100, w: r.slice(2).map(x => x / 100) }])), none = { o: null, w: null };
     MX.snd = new Map(s.map(r => [r[0], { ...(wd.get(r[0]) || none), bpm: r[1] / 10, y: r[2], v: r.length > 4 ? r.slice(4).map(x => x / 20) : null }]));
@@ -1208,7 +1209,7 @@ function gCtx(start) {
     if (!rs.has(id)) { const r = D.rById.get(id) || {}, m = riddimMix(id); rs.set(id, { year: r.year, fam: r.root, bpm: m.bpm, key: m.keyOk ? m.key : '' }); }
     return rs.get(id);
   };
-  return { start, tunes: D.T, rid, snd: MX.snd, gen: id => MX.gen.get(id) || null, can: canPlay, mx: MX.tunes, pairs: MX.pairs };
+  return { start, tunes: D.T, rid, snd: MX.snd, gen: id => MX.gen.get(id) || null, feel: id => MX.feel.get(id) || null, can: canPlay, mx: MX.tunes, pairs: MX.pairs };
 }
 // generi di registrazione, nell'ordine di tools/build_genre.py
 const GEN = [['ska', 'ska'], ['rocksteady', 'rocksteady'], ['early reggae', 'early reggae'], ['roots', 'roots'], ['rub-a-dub', 'rub-a-dub'], ['digital', 'digital'], ['ragga anni ’90', '’90s ragga'], ['dancehall', 'dancehall'], ['one drop', 'one drop'], ['soca', 'soca']];
@@ -1225,6 +1226,10 @@ function gStep(a, b) {
     const rec = Selecta.cut(MX.gen.get(a.id), MX.gen.get(b.id)), ga = genOf(a), gb = genOf(b);
     if (rec !== null && rec > 0.3 && ga !== gb) { parts.push(L(`da ${ga} a ${gb}`, `${ga} to ${gb}`)); if (cls === 'ok') cls = 'warn'; } else if (k !== null && k < 0.5) { parts.push(L('cambia genere', 'genre shift')); if (cls === 'ok') cls = 'warn'; }
     if (d !== null && d > 1.2) { parts.push(L('suono diverso', 'different sound')); if (cls === 'ok') cls = 'warn'; }
+    // tonalità ed energia di questa incisione: si segnalano solo i passaggi che si sentono
+    const p1 = MX.feel.get(a.id), p2 = MX.feel.get(b.id), cl = same ? null : Selecta.clash(p1, p2);
+    if (cl !== null && cl > 0.7) { parts.push(L('tonalità lontane', 'distant keys')); if (cls === 'ok') cls = 'warn'; } else if (cl !== null && cl < 0.3) parts.push(L('tonalità legate', 'keys match'));
+    if (p1 && p2 && Math.abs(p2.e - p1.e) > 1.7) { parts.push(p2.e > p1.e ? L('energia su', 'energy up') : L('energia giù', 'energy down')); if (cls === 'ok') cls = 'warn'; }
   } else { parts.push(L('BPM non noto', 'BPM unknown')); cls = 'unk'; }
   if (a.year && b.year && Math.abs(a.year - b.year) > 8) parts.push(L(`${Math.abs(a.year - b.year)} anni di distanza`, `${Math.abs(a.year - b.year)} years apart`));
   return { cls, txt: parts.join(' · ') };
@@ -1241,18 +1246,25 @@ async function gMake(fresh) {
   const fixed = fresh ? [] : gOut().map((t, i) => [i, t]).filter(([i, t]) => i && i < G.n && G.lock.includes(t.id));
   if (fresh) G.rej = [];
   const ctx = gCtx(start);
-  G.out = Selecta.build(ctx, { n: G.n, dir: G.dir, run: G.run, pv: G.pv, fixed, avoid: new Set(G.rej) }).map(t => t.id);
+  G.out = Selecta.build(ctx, { n: G.n, dir: G.dir, nrg: G.nrg, run: G.run, pv: G.pv, fixed, avoid: new Set(G.rej) }).map(t => t.id);
   G.lock = fixed.map(([, t]) => t.id);
-  G.made = { n: G.n, pv: G.pv, dir: G.dir, blind: !MX.snd.has(start.id) };
+  G.made = { n: G.n, pv: G.pv, dir: G.dir, nrg: G.nrg, blind: !MX.snd.has(start.id) };
   gSave(); renderGen();
   scrollToEl($('#g-res'), !matchMedia('(prefers-reduced-motion:reduce)').matches);
 }
 function gSwap(i) {
-  const list = gOut(), t = Selecta.swap(gCtx(list[0]), { pv: G.pv, dir: G.dir, avoid: new Set(G.rej) }, list, i);
+  const list = gOut(), t = Selecta.swap(gCtx(list[0]), { pv: G.pv, dir: G.dir, nrg: G.nrg, avoid: new Set(G.rej) }, list, i);
   if (!t) { toast(G.pv ? L('Non trovo altri brani adatti da ascoltare: togli la spunta «Solo brani che posso ascoltare».', 'No other suitable tunes to listen to: untick “Only tunes I can listen to”.') : L('Non trovo altri brani adatti qui.', 'No other suitable tunes here.')); return false; }
   G.rej.push(list[i].id); G.out[i] = t.id;
   gSave(); renderGen();
   return true;
+}
+// energia di un brano da 1 a 10, con una barretta; «~» se è stimata e non misurata
+function nrg(t) {
+  const f = MX.feel.get(t.id);
+  if (!f) return '';
+  const e = Math.round(f.e);
+  return `<span class="nrg-l">${L('energia', 'energy')} ${f.own ? '' : '~'}${e} <i class="nrg" style="--e:${e * 10}%" aria-hidden="true"></i></span>`;
 }
 function renderGen() {
   const st = D.tById.get(G.start);
@@ -1263,21 +1275,23 @@ function renderGen() {
   const ts = gOut(), box = $('#g-res');
   if (!ts.length) { box.innerHTML = ''; return; }
   const made = G.made || {}, nr = new Set(ts.map(t => t.riddim)).size, alike = made.dir === 'same', few = ts.length < (made.n || 0) && !made.cut;
+  const es = ts.map(t => (MX.feel.get(t.id) || {}).e).filter(Boolean), tail = es.slice(-3), flat = made.nrg === 'rise' && es.length > 5 && tail.reduce((a, b) => a + b, 0) / tail.length - es[0] < 1;
   const bs = ts.map(t => MX.snd.get(t.id)).filter(Boolean).map(x => Math.round(Selecta.felt(x.bpm))), lo = Math.min(...bs), hi = Math.max(...bs), gn = genOf(ts[0]);
   box.innerHTML = `<h2>${L('La proposta', 'The suggestion')}</h2>
     <p class="sub">${plur(ts.length, 'brano', 'brani')} ${L('su', 'on')} ${plur(nr, 'riddim', 'riddim')}. ${L('«Tieni» blocca un brano quando rifai la proposta, «Cambia» ne cerca un altro per quel posto.', '“Keep” holds a tune when you ask for another suggestion, “Change” finds another one for that spot.')}</p>
     ${alike && gn && bs.length ? `<p class="g-line">${L('Genere', 'Genre')}: <b>${esc(gn)}</b> · ${lo === hi ? lo : `${lo}–${hi}`} BPM</p>` : ''}
     ${alike && !gn ? `<p class="g-warn">${L('Del brano di partenza non conosco l’anno, quindi non posso garantire lo stesso genere.', 'I do not know the year of the starting tune, so I cannot guarantee the same genre.')}</p>` : ''}
     ${few && alike ? `<p class="g-warn">${L(`Con questo genere e questo tempo ho trovato solo ${plur(ts.length, 'brano', 'brani')} su ${made.n}. Per averne di più scegli «Resta in zona»${made.pv ? ' o togli la spunta «Solo brani che posso ascoltare»' : ''}.`, `With this genre and tempo I only found ${ts.length} of ${made.n} tunes. For more, choose “Same vibe”${made.pv ? ' or untick “Only tunes I can listen to”' : ''}.`)}</p>` : few ? `<p class="g-warn">${L(`Ho trovato solo ${plur(ts.length, 'brano adatto', 'brani adatti')} su ${made.n}.`, `I only found ${ts.length} suitable tunes out of ${made.n}.`)} ${made.pv ? L('Togli la spunta «Solo brani che posso ascoltare» per avere più scelta.', 'Untick “Only tunes I can listen to” for a wider choice.') : ''}</p>` : ''}
+    ${flat ? `<p class="g-warn">${L('L’energia sale poco: il brano di partenza è già tra i più carichi del suo genere. Per un crescendo più lungo parti da un brano più tranquillo.', 'The energy only rises a little: the starting tune is already among the most energetic of its genre. For a longer build-up, start from a calmer tune.')}</p>` : ''}
     ${made.blind ? `<p class="g-warn">${L('Del brano di partenza non conosco il tempo misurato: uso quello del suo riddim, quindi il primo passaggio è meno sicuro.', 'I have no measured tempo for the starting tune, so I use its riddim’s: the first switch is less certain.')}</p>` : ''}
     <div class="set-actions"><button type="button" id="g-play">${icon('play')} ${L('Ascolta la proposta', 'Play the suggestion')}</button><button type="button" id="g-again" class="ghost">${L('Proponine un altro', 'Suggest another')}</button><button type="button" id="g-save">${L('Salva come nuovo set', 'Save as a new set')}</button></div>
     <ol class="slist gl">${ts.map((t, i) => {
     const r = D.rById.get(t.riddim) || {}, mix = riddimMix(t.riddim), p = ts[i - 1], tr = p ? gStep(p, t) : null, sd = MX.snd.get(t.id), bpm = sd ? Selecta.felt(sd.bpm) : 0, keep = G.lock.includes(t.id);
     const seen = p && p.riddim !== t.riddim ? MX.pairs.get(p.riddim + '>' + t.riddim) : 0, mx = MX.tunes.get(t.id) || 0, can = canPlay(t);
     const note = [seen ? L(`passaggio usato in ${plur(seen, 'mixtape', 'mixtape')}`, `this switch is used on ${plur(seen, 'mixtape', 'mixtapes')}`) : '', mx > 1 ? L(`brano in ${mx} mixtape`, `tune on ${mx} mixtapes`) : '', can === 0 ? L('nessuna anteprima', 'no preview') : can < 0 ? L('anteprima da controllare', 'preview not checked yet') : ''].filter(Boolean).join(' · ');
-    const same = (p && p.riddim === t.riddim) || (ts[i + 1] && ts[i + 1].riddim === t.riddim);
+    const same = (p && p.riddim === t.riddim) || (ts[i + 1] && ts[i + 1].riddim === t.riddim), fl = MX.feel.get(t.id), key = fl && fl.key ? fl.key + (fl.sure < 0.6 ? '?' : '') : mix.keyOk && mix.key ? esc(mix.key) : '';
     return `<li data-i="${i}" class="${same ? 'same' : ''}${keep ? ' keep' : ''}${p && p.riddim !== t.riddim ? ' nr' : ''}"><div>${tr ? `<span class="tr ${tr.cls}">${esc(tr.txt)}</span><br>` : ''}<b><a class="tt-l" href="#brano-${t.id}">${esc(t.title)}</a></b> <span class="m">· ${esc(names(t.artists)) || unkArtist()} · ${t.year || noYear()}</span><br>
-      <span class="m">${dot(r.style)} <a href="#riddim-${r.id}">${esc(r.name || '')}</a>${bpm ? ' · ' + Math.round(bpm) + ' BPM' : ''}${mix.keyOk && mix.key ? ' · ' + esc(mix.key) : ''}</span>${note ? `<br><span class="m g-note">${note}</span>` : ''}</div>
+      <span class="m">${dot(r.style)} <a href="#riddim-${r.id}">${esc(r.name || '')}</a>${bpm ? ' · ' + Math.round(bpm) + ' BPM' : ''}${key ? ' · ' + key : ''}${nrg(t)}</span>${note ? `${MX.feel.has(t.id) ? '' : '<br>'}<span class="m g-note">${note}</span>` : ''}</div>
       <div class="ctl"><button type="button" data-gp="${i}" aria-label="${L('Ascolta', 'Play')} ${esc(t.title)}"${can === 0 ? ' disabled' : ''}>${icon('play')}</button>${i ? `<button type="button" data-gk="${i}" aria-pressed="${keep}" aria-label="${L('Tieni', 'Keep')}: ${esc(t.title)}">${keep ? '✓ ' : ''}${L('Tieni', 'Keep')}</button><button type="button" data-gc="${i}" aria-label="${L('Cambia', 'Change')}: ${esc(t.title)}">${L('Cambia', 'Change')}</button><button type="button" data-gx="${i}" aria-label="${L('Togli', 'Remove')}: ${esc(t.title)}">×</button>` : `<span class="m">${L('partenza', 'start')}</span>`}</div></li>`;
   }).join('')}</ol>`;
 }
@@ -1623,6 +1637,39 @@ function renderLibrary() {
 /* ---------- lettore ---------- */
 const P = { q: [], pos: -1, url: '', tok: 0 };
 const audio = $('#audio');
+/* ---------- volume uniforme (misura e guadagno in lib/level-worklet.js) ----------
+   L'audio passa da un nodo che misura quanto suona forte e lo porta allo stesso livello per tutti. Serve anche perché su iPhone una pagina non può
+   cambiare il volume del lettore. Si aggancia solo quando il motore audio è davvero in funzione: se il browser non lo permette, si ascolta come prima. */
+const LV = { ctx: null, node: null, src: null, busy: false, msg: null, mem: okObj(store.get('lev', {})) };
+function levelInit() { // va chiamata dentro un tocco o un clic: prima i browser non lo consentono
+  if (LV.node) { if (LV.ctx.state !== 'running') LV.ctx.resume().catch(() => {}); return; }
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (LV.busy || LV.off || !Ctx || !window.AudioWorkletNode) return;
+  LV.busy = true;
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { /* solo Safari */ }
+  const v = document.documentElement.dataset.v, ctx = LV.ctx = LV.ctx || new Ctx();
+  Promise.all([ctx.resume(), ctx.audioWorklet.addModule('lib/level-worklet.js' + (v ? '?v=' + v : ''))]).then(() => {
+    if (ctx.state !== 'running') { LV.busy = false; return; }
+    const node = new AudioWorkletNode(ctx, 'riddimario-level', { numberOfInputs: 1, outputChannelCount: [2], channelCount: 2, channelCountMode: 'explicit' });
+    node.port.onmessage = e => {
+      const { id, level, sec } = e.data;
+      if (sec < 12 || !Number.isFinite(level)) return;
+      LV.mem[id] = Math.round(level * 10) / 10; // si ricorda solo il numero: la volta dopo il livello è giusto dalla prima nota
+      const ks = Object.keys(LV.mem); if (ks.length > 4000) ks.slice(0, 500).forEach(k => { delete LV.mem[k]; });
+      store.set('lev', LV.mem);
+    };
+    LV.src = ctx.createMediaElementSource(audio); LV.src.connect(node); node.connect(ctx.destination); LV.node = node;
+    if (LV.msg) node.port.postMessage(LV.msg);
+    if (audio.paused) node.port.postMessage({ hold: true });
+  }).catch(() => { LV.busy = false; LV.off = true; });
+}
+const levelTell = m => { if (LV.node) LV.node.port.postMessage(m); };
+// nuovo brano: livello già noto, oppure quello tipico degli anni (i master recenti sono molto più forti)
+function levelTrack(t, flush) {
+  const file = LIB.byTune.has(t.id), y = t.year || 1990;
+  LV.msg = { track: t.id, flush, guess: y < 1980 ? -14 : y < 1992 ? -13 : y < 2000 ? -11.5 : -10, known: !file && Number.isFinite(LV.mem[t.id]) ? LV.mem[t.id] : null };
+  levelTell(LV.msg);
+}
 const playable = id => { const t = D.tById.get(id); return !!t && canPlay(t) !== 0; };
 async function apple(kind, params) {
   let res;
@@ -1744,15 +1791,16 @@ function measure(t, my) {
   const cap = audio.captureStream || audio.mozCaptureStream;
   if (!cap || !window.analyzeAudio || t.bpm && t.key || (U.an[t.id] || [])[4] === 2 || LIB.byTune.has(t.id)) return;
   try {
-    M.ctx = M.ctx || new (window.AudioContext || window.webkitAudioContext)();
+    M.ctx = LV.node ? LV.ctx : M.ctx || new (window.AudioContext || window.webkitAudioContext)();
     if (M.ctx.state === 'suspended') M.ctx.resume().catch(() => {});
-    const src = M.ctx.createMediaStreamSource(cap.call(audio)), node = M.ctx.createScriptProcessor(8192, 1, 1), sr = M.ctx.sampleRate;
+    const own = !LV.node, src = own ? M.ctx.createMediaStreamSource(cap.call(audio)) : LV.src, node = M.ctx.createScriptProcessor(8192, 1, 1), sr = M.ctx.sampleRate;
     const parts = [];
     let n = 0, on = true;
     const stop = () => {
       if (!on) return;
       on = false; M.stop = null;
-      src.disconnect(); node.disconnect(); node.onaudioprocess = null;
+      if (own) src.disconnect(); else src.disconnect(node);
+      node.disconnect(); node.onaudioprocess = null;
       if (n < sr * 15) return; // troppo poco per una misura affidabile
       const x = new Float32Array(n);
       let o = 0;
@@ -1834,6 +1882,7 @@ async function playAt(pos, dir = 1) {
   if (!t) { if (pos + dir >= 0 && pos + dir < P.q.length) playAt(pos + dir, dir); return; }
   const my = ++P.tok;
   P.pos = pos;
+  levelTrack(t, !audio.ended); // a fine brano si lascia finire la coda, se si salta no
   audio.pause();
   if (M.stop) M.stop();
   if (P.url) { URL.revokeObjectURL(P.url); P.url = ''; }
@@ -2183,11 +2232,11 @@ function renderFonti() {
     <p>Per collegare i brani a questi archivi Riddimario confronta artista e titolo con <a href="https://musicbrainz.org" target="_blank" rel="noopener">MusicBrainz</a>, comprese le grafie alternative degli artisti. Se lo stesso artista ha inciso lo stesso titolo su riddim diversi, e non su versioni dello stesso riddim, BPM e tonalità di quel brano non vengono usati, e gli ascolti vanno a uno dei due solo se il titolo o gli artisti dicono quale: altrimenti non vanno a nessuno.${m.online ? ` Copertura al ${esc(longDate(m.online.built))}: ascolti per ${fmt(m.online.tunes_with_listens)} brani e ${fmt(m.online.riddims_with_listens)} riddim, BPM per ${fmt(m.online.riddims_with_bpm)} riddim, tonalità per ${fmt(m.online.riddims_with_key)}.` : ''}</p>
     <p>Deezer pubblica un indice di popolarità per brano, ma le sue condizioni d'uso vietano di salvarne i dati in un archivio: per questo non è usata per gli ascolti. Non è usata nemmeno per le anteprime, che ammette solo dal proprio lettore.</p>
     <h2>Ascolto</h2>
-    <p>Il tasto play suona prima i tuoi file, se hai collegato la libreria; altrimenti cerca un'anteprima di 30 secondi nel catalogo Apple Music. Accetta solo la stessa incisione, con titolo e artista uguali e senza remix o versioni dal vivo, e preferisce il disco intitolato al riddim; il lettore scrive da quale disco viene. Spotify, YouTube e SoundCloud non sono interrogati perché richiedono una chiave personale. I tuoi file non lasciano mai il tuo dispositivo. Un controllo fatto in anticipo segna quali brani hanno l'anteprima: quelli senza hanno il tasto play tratteggiato e non entrano nella coda. Riddimario conserva solo questa informazione e il collegamento al brano su Apple Music, mai l'audio.</p>
+    <p>Il tasto play suona prima i tuoi file, se hai collegato la libreria; altrimenti cerca un'anteprima di 30 secondi nel catalogo Apple Music. Accetta solo la stessa incisione, con titolo e artista uguali e senza remix o versioni dal vivo, e preferisce il disco intitolato al riddim; il lettore scrive da quale disco viene. Spotify, YouTube e SoundCloud non sono interrogati perché richiedono una chiave personale. I tuoi file non lasciano mai il tuo dispositivo. Un controllo fatto in anticipo segna quali brani hanno l'anteprima: quelli senza hanno il tasto play tratteggiato e non entrano nella coda. Riddimario conserva solo questa informazione e il collegamento al brano su Apple Music, mai l'audio. Il volume è uniforme: mentre un brano suona ne misuro la sonorità (norma ITU-R BS.1770) e lo porto allo stesso livello degli altri. Per questo il suono parte con poco meno di un secondo di ritardo. In questo browser resta solo il livello misurato.</p>
     <h2>Dischi e video</h2>
     <p>Il disco di riferimento nella pagina del brano e i link ai video YouTube vengono dall'archivio mensile di <a href="https://www.discogs.com" target="_blank" rel="noopener">Discogs</a> (dicembre 2026, CC0). L'abbinamento è automatico: stesso titolo, stesso artista e stesso tipo di versione, con precedenza a etichetta e anno uguali e al vinile. Può indicare una ristampa o una raccolta, quindi controlla sempre il disco prima di comprare. I video li hanno collegati gli utenti di Discogs; se uno non è più su YouTube resta la ricerca. Dove manca un abbinamento ci sono solo le ricerche.</p>
     <h2>Set automatici</h2>
-    <p>Da un brano di partenza Riddimario propone una scaletta, ragionando sulle singole incisioni: lo stesso riddim del 1968 e del 1991 sono due suoni diversi. Le regole vengono dallo studio di ${fmt(694)} mixtape e CD mixati dell'archivio Discogs: chi seleziona resta quasi sempre sulla stessa incisione (stesso anno nel 95% dei casi) e quando cambia riddim resta vicino per epoca, tempo e produttore. BPM e timbro dei brani vengono da AcousticBrainz. Per non saltare da un genere all'altro non basta l'etichetta «dancehall», che copre sia Luciano sia Bounty Killer: guardo quali artisti stanno negli stessi dischi, i generi assegnati a quei dischi su Discogs e chi altro canta sulla stessa incisione. Ogni brano deve legare con gli ultimi suonati, non solo con quello prima, e l'alternanza tra cantanti e deejay è dosata come nei mixtape. Conta anche come sono registrati i brani: un rocksteady, un digital e un dancehall degli anni '90 suonano diversi anche allo stesso tempo. Il genere di registrazione viene dall'anno, dal suono misurato e, dopo il 1988, dal confronto con riddim one drop e dancehall noti; può sbagliare, soprattutto sulle ristampe. Con «Stesso genere e BPM» entrano solo brani dello stesso genere di registrazione, entro il 2,5% dal tempo di partenza; se non bastano la fascia arriva al 6%, ma il genere non cambia. Negli altri set un passaggio resta entro il 5% di BPM, salvo quando non c'è altra scelta, e tutto il set segue una linea di tempo, epoca e suono. La tonalità conta poco, come nei mixtape studiati. Entrano solo i brani di cui conosco il tempo. Se manca l'anno, lo stimo dalla carriera dell'artista. Le anteprime si ascoltano una dopo l'altra, senza mixaggio. È una bozza: l'ultima parola è tua.</p>
+    <p>Da un brano di partenza Riddimario propone una scaletta, ragionando sulle singole incisioni: lo stesso riddim del 1968 e del 1991 sono due suoni diversi. Le regole vengono dallo studio di ${fmt(694)} mixtape e CD mixati dell'archivio Discogs: chi seleziona resta quasi sempre sulla stessa incisione (stesso anno nel 95% dei casi) e quando cambia riddim resta vicino per epoca, tempo e produttore. BPM e timbro dei brani vengono da AcousticBrainz. Per non saltare da un genere all'altro non basta l'etichetta «dancehall», che copre sia Luciano sia Bounty Killer: guardo quali artisti stanno negli stessi dischi, i generi assegnati a quei dischi su Discogs e chi altro canta sulla stessa incisione. Ogni brano deve legare con gli ultimi suonati, non solo con quello prima, e l'alternanza tra cantanti e deejay è dosata come nei mixtape. Conta anche come sono registrati i brani: un rocksteady, un digital e un dancehall degli anni '90 suonano diversi anche allo stesso tempo. Il genere di registrazione viene dall'anno, dal suono misurato e, dopo il 1988, dal confronto con riddim one drop e dancehall noti; può sbagliare, soprattutto sulle ristampe. Con «Stesso genere e BPM» entrano solo brani dello stesso genere di registrazione, entro il 2,5% dal tempo di partenza; se non bastano la fascia arriva al 6%, ma il genere non cambia. Negli altri set un passaggio resta entro il 5% di BPM, salvo quando non c'è altra scelta, e tutto il set segue una linea di tempo, epoca e suono. Nei mixtape studiati la tonalità conta poco, ma ascoltando i brani uno dopo l’altro il cambio si sente: perciò si scelgono tonalità uguali o vicine sulla ruota Camelot. La tonalità è quella dell’incisione, ricavata da tutte le registrazioni disponibili; con una sola registrazione è giusta o vicina circa tre volte su quattro, con quattro o più quasi nove su dieci. Il punto interrogativo segna quelle meno sicure. L’energia, da 1 a 10, viene da ritmo, densità, timbro e tempo misurati da AcousticBrainz, tarati confrontando artisti di solito carichi e di solito tranquilli dello stesso periodo; la tilde (~) segna quelle stimate da stessa incisione, artista e genere. «Costante» la tiene vicina a quella di partenza, «In crescendo» la fa salire poco per volta. Entrano solo i brani di cui conosco il tempo. Se manca l'anno, lo stimo dalla carriera dell'artista. Le anteprime si ascoltano una dopo l'altra, senza mixaggio. È una bozza: l'ultima parola è tua.</p>
     <h2>Le tue aggiunte</h2>
     <p>BPM, tonalità, preferiti, set e correzioni di riddim e genere sono salvati in questo browser. Dalla pagina Libreria puoi farne una copia e ripristinarla altrove.</p>
     <h2>Immagini</h2>
@@ -2246,11 +2295,11 @@ function aboutEn(m, o, st, byYear) {
     <p>To link tunes to these archives Riddimario compares artist and title with ${a('https://musicbrainz.org', 'MusicBrainz')}, including alternative spellings of artist names. If the same artist recorded the same title on different riddims, and not on versions of the same one, the BPM and key of that tune are not used, and its plays go to one of the two only if the title or the artists tell which: otherwise they go to neither.${m.online ? ` Coverage on ${esc(longDate(o.built))}: plays for ${fmt(o.tunes_with_listens)} tunes and ${fmt(o.riddims_with_listens)} riddims, BPM for ${fmt(o.riddims_with_bpm)} riddims, keys for ${fmt(o.riddims_with_key)}.` : ''}</p>
     <p>Deezer publishes a popularity index for each tune, but its terms do not allow storing the data in an archive: so it is not used for plays. Nor is it used for previews, which it allows only in its own player.</p>
     <h2>Listening</h2>
-    <p>The play button starts with your own files, if you have connected your library; otherwise it looks for a 30-second preview in the Apple Music catalogue. It only accepts the same recording, with matching title and artist and no remixes or live versions, and prefers the record named after the riddim; the player tells you which record it comes from. Spotify, YouTube and SoundCloud are not queried because they require a personal key. Your files never leave your device. Tunes are checked in advance for a preview: those without one have a dashed play button and stay out of the queue. Riddimario keeps only this information and the link to the tune on Apple Music, never the audio.</p>
+    <p>The play button starts with your own files, if you have connected your library; otherwise it looks for a 30-second preview in the Apple Music catalogue. It only accepts the same recording, with matching title and artist and no remixes or live versions, and prefers the record named after the riddim; the player tells you which record it comes from. Spotify, YouTube and SoundCloud are not queried because they require a personal key. Your files never leave your device. Tunes are checked in advance for a preview: those without one have a dashed play button and stay out of the queue. Riddimario keeps only this information and the link to the tune on Apple Music, never the audio. Volume is evened out: while a tune plays I measure its loudness (ITU-R BS.1770) and bring it to the same level as the others. That is why sound starts with just under a second of delay. Only the measured level stays in this browser.</p>
     <h2>Records and videos</h2>
     <p>The reference record on a tune's page and the links to YouTube videos come from the monthly ${a('https://www.discogs.com', 'Discogs')} data dump (December 2026, CC0). Matching is automatic: same title, same artist and same type of version, giving priority to a matching label and year and to vinyl. It may point to a reissue or a compilation, so always check the record before buying. The videos were linked by Discogs users; if one is no longer on YouTube, the search remains. Where there is no match you only get the searches.</p>
     <h2>Automatic sets</h2>
-    <p>From a starting tune, Riddimario suggests a running order, working with individual recordings: the same riddim in 1968 and in 1991 makes two different sounds. The rules come from studying ${fmt(694)} mixtapes and mixed CDs in the Discogs data dump: selectors nearly always stay on the same recording of a riddim (same year 95% of the time) and, when they switch riddims, stay close in era, tempo and producer. BPM and timbre come from AcousticBrainz. The “dancehall” label alone cannot stop a set jumping between genres, since it covers both Luciano and Bounty Killer. So I look at which artists share the same records, the genres given to those records on Discogs, and who else sings on the same recording of a riddim. Each tune has to fit the last few played, not just the one before, and singers and deejays alternate about as often as on the mixtapes. The way tunes were recorded matters too: a rocksteady, a digital and a ’90s dancehall tune sound different even at the same tempo. The recording genre comes from the year, the measured sound and, after 1988, a comparison with known one drop and dancehall riddims; it can be wrong, especially on reissues. “Same genre and BPM” only uses tunes of the same recording genre, within 2.5% of the starting tempo; if there are not enough, the range widens to 6%, but the genre stays the same. In the other sets a switch stays within 5% BPM unless there is no other choice, and the whole set follows one line of tempo, era and sound. Key counts for little, as in the mixtapes studied. Only tunes with a known tempo are used. When the year is missing, I estimate it from the artist’s career. Previews play one after the other, unmixed. It is a draft: the last word is yours.</p>
+    <p>From a starting tune, Riddimario suggests a running order, working with individual recordings: the same riddim in 1968 and in 1991 makes two different sounds. The rules come from studying ${fmt(694)} mixtapes and mixed CDs in the Discogs data dump: selectors nearly always stay on the same recording of a riddim (same year 95% of the time) and, when they switch riddims, stay close in era, tempo and producer. BPM and timbre come from AcousticBrainz. The “dancehall” label alone cannot stop a set jumping between genres, since it covers both Luciano and Bounty Killer. So I look at which artists share the same records, the genres given to those records on Discogs, and who else sings on the same recording of a riddim. Each tune has to fit the last few played, not just the one before, and singers and deejays alternate about as often as on the mixtapes. The way tunes were recorded matters too: a rocksteady, a digital and a ’90s dancehall tune sound different even at the same tempo. The recording genre comes from the year, the measured sound and, after 1988, a comparison with known one drop and dancehall riddims; it can be wrong, especially on reissues. “Same genre and BPM” only uses tunes of the same recording genre, within 2.5% of the starting tempo; if there are not enough, the range widens to 6%, but the genre stays the same. In the other sets a switch stays within 5% BPM unless there is no other choice, and the whole set follows one line of tempo, era and sound. On the mixtapes studied key counts for little, but when tunes play one after the other you hear the change, so I pick keys that are the same or close on the Camelot wheel. The key belongs to the recording and comes from every available copy of it; with a single copy it is right or close about three times out of four, with four or more almost nine out of ten. A question mark flags the less certain ones. Energy, from 1 to 10, comes from the rhythm, density, timbre and tempo measured by AcousticBrainz, tuned by comparing artists who are usually lively with artists who are usually mellow in the same period; a tilde (~) marks values estimated from the same recording, artist and genre. “Steady” keeps it close to the starting tune, “Building up” raises it little by little. Only tunes with a known tempo are used. When the year is missing, I estimate it from the artist’s career. Previews play one after the other, unmixed. It is a draft: the last word is yours.</p>
     <h2>What you add</h2>
     <p>BPM, keys, favourites, sets and your corrections of riddims and genres are saved in this browser. From the Library page you can save a copy and restore it elsewhere.</p>
     <h2>Images</h2>
@@ -2709,8 +2758,10 @@ function bind() {
   $('#p-q').addEventListener('click', () => { const q = $('#p-queue'); q.hidden = !q.hidden; $('#p-q').setAttribute('aria-expanded', String(!q.hidden)); if (!q.hidden) renderQueue(); });
   $('#player').addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#p-queue').hidden) { e.preventDefault(); $('#p-queue').hidden = true; $('#p-q').setAttribute('aria-expanded', 'false'); $('#p-q').focus(); } });
   $('#p-x').addEventListener('click', () => { P.tok++; audio.pause(); audio.removeAttribute('src'); audio.load(); $('#player').hidden = true; document.body.classList.remove('has-player', 'playing'); $('#p-queue').hidden = true; $('#p-q').setAttribute('aria-expanded', 'false'); });
-  audio.addEventListener('play', playState);
-  audio.addEventListener('pause', playState);
+  for (const ev of ['touchend', 'click', 'keydown']) addEventListener(ev, levelInit, { capture: true, passive: true });
+  audio.addEventListener('play', () => { playState(); if (LV.node && LV.ctx.state !== 'running') LV.ctx.resume().catch(() => {}); levelTell({ hold: false }); });
+  audio.addEventListener('pause', () => { playState(); if (!audio.ended) levelTell({ hold: true }); });
+  audio.addEventListener('seeking', () => { if (audio.currentTime > 0.05 || !audio.paused) levelTell({ flush: true }); });
   audio.addEventListener('ended', () => { if (M.stop) M.stop(); if (P.pos < P.q.length - 1) playAt(P.pos + 1); });
   // file che il browser non sa leggere (es. ogg su Safari) o anteprima non più valida: si avvisa e si passa oltre
   audio.addEventListener('error', () => {

@@ -231,6 +231,8 @@ body:has(#loading:not([hidden])) :is(.foot,.frieze){display:none}
 .gl .ctl [aria-pressed=true]{border-color:var(--ink);background:var(--ink);color:var(--bg)}
 .g-note{font-size:14px}
 .g-line{margin:4px 0 12px}
+.nrg-l{display:block}
+.nrg{display:inline-block;vertical-align:middle;width:44px;height:6px;margin-left:4px;border:1px solid currentColor;background:linear-gradient(currentColor,currentColor) left/var(--e) 100% no-repeat}
 @media(max-width:767px){.gen{padding:12px}.gl li{grid-template-columns:28px minmax(0,1fr)}.gl .ctl{grid-column:2}.gen .cform .g-two{display:grid;grid-template-columns:1fr 1fr}.gen .cform .g-two .chip:first-child:nth-last-child(odd){grid-column:1/-1}}
 .set-actions{display:flex;flex-wrap:wrap;gap:8px}
 .suggest{margin-top:26px}
