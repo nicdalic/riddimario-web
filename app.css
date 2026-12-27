@@ -233,7 +233,31 @@ body:has(#loading:not([hidden])) :is(.foot,.frieze){display:none}
 .g-line{margin:4px 0 12px}
 .nrg-l{display:block}
 .nrg{display:inline-block;vertical-align:middle;width:44px;height:6px;margin-left:4px;border:1px solid currentColor;background:linear-gradient(currentColor,currentColor) left/var(--e) 100% no-repeat}
-@media(max-width:767px){.gen{padding:12px}.gl li{grid-template-columns:28px minmax(0,1fr)}.gl .ctl{grid-column:2}.gen .cform .g-two{display:grid;grid-template-columns:1fr 1fr}.gen .cform .g-two .chip:first-child:nth-last-child(odd){grid-column:1/-1}}
+.g-est{margin:4px 0 0;font-weight:400}
+.gen .chip:disabled{opacity:.45}
+.g-curve{margin:14px 0}
+.g-curve p{margin:2px 0 0}
+[data-gball]{margin-top:14px}
+.gb{border-bottom:2px solid var(--line)}
+.gb summary{display:grid;grid-template-columns:62px minmax(0,1fr) 20px;gap:10px;align-items:center;min-height:56px;padding:8px 4px;cursor:pointer;list-style:none}
+.gb summary::-webkit-details-marker{display:none}
+.gb summary::after{content:"▾";text-align:right;font-size:16px}
+.gb[open] summary::after{content:"▴"}
+.gb-n{font-family:Anton,Impact,sans-serif;font-size:18px;white-space:nowrap}
+.gb-t{overflow-wrap:anywhere}
+.gb-t b + .m{white-space:nowrap}
+.gb .tr{display:inline-block;font-size:12px;font-weight:700;padding:1px 7px;border-radius:4px;margin-top:3px;border:1px solid var(--sun)}
+.gb .tr.bad{border-color:var(--red)}
+.gb .slist{margin:0 0 14px}
+.gb .gl li.nr{margin-top:0}
+@media (max-width:480px){.gb summary{grid-template-columns:47px minmax(0,1fr) 14px;gap:8px;padding:8px 0}.gb-n{font-size:15px}}
+.exp{border:2px solid var(--line);border-radius:8px;padding:0 14px;margin:14px 0}
+.exp summary{min-height:48px;display:flex;align-items:center;font-weight:700;cursor:pointer}
+.exp summary::after{content:"▾";margin-left:auto;padding-left:10px}
+.exp[open] summary::after{content:"▴"}
+.exp .steps{padding-left:22px}
+.exp .steps li{margin:6px 0}
+@media(max-width:767px){.gen{padding:12px}.gl li{grid-template-columns:28px minmax(0,1fr)}.gl .ctl{grid-column:2}.gen .cform .g-two{display:grid;grid-template-columns:1fr 1fr}.gen .cform [data-g="n"]{display:grid;grid-template-columns:repeat(4,1fr)}.gen .cform .g-two .chip:first-child:nth-last-child(odd){grid-column:1/-1}}
 .set-actions{display:flex;flex-wrap:wrap;gap:8px}
 .suggest{margin-top:26px}
 .suggest ul{list-style:none;padding:0;margin:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px}
