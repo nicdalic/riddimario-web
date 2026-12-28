@@ -212,6 +212,9 @@ body:has(#loading:not([hidden])) :is(.foot,.frieze){display:none}
 .gen>.m{margin:8px 0 0}
 .gen .cform{grid-template-columns:minmax(0,1fr);max-width:760px}
 .g-start{min-width:0}
+.gen .cform{counter-reset:st}
+.gen .seg{counter-increment:st}
+.gen .seg>span::before,.g-start label>span::before{content:counter(st) '. '}
 .g-start input{width:100%}
 .g-sug{list-style:none;margin:6px 0 0;padding:0;border:2px solid var(--line);border-radius:6px;background:var(--bg)}
 .g-sug li{border-bottom:1px solid var(--line);padding:0}

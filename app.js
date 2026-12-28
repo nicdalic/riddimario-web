@@ -1219,7 +1219,7 @@ function renderSet() {
     ${fam.length ? `<h2>${L('Versioni della stessa famiglia', 'Versions in the same family')}</h2><div class="fam">${fam.map(f => `<a href="#riddim-${f.id}">${esc(f.name)} <span class="m">${f.year || ''} · ${f.tunes}</span></a>`).join('')}</div>` : ''}`;
 }
 /* ---------- set automatico (motore in lib/selecta.js) ---------- */
-const G = { ...{ start: 0, n: 15, dir: 'stay', nrg: 'even', run: 'juggle', pv: true, out: [], lock: [], rej: [] }, ...okObj(store.get('gen', {})) };
+const G = { ...{ by: 'tune', gen: '3', start: 0, n: 15, dir: 'stay', nrg: 'even', run: 'juggle', pv: true, out: [], lock: [], rej: [] }, ...okObj(store.get('gen', {})) };
 const MX = { tunes: new Map(), pairs: new Map(), snd: new Map(), gen: new Map(), feel: new Map(), wait: null };
 // mixtape reali, suono di ogni incisione e mondo musicale di ogni brano: si caricano all'apertura del pannello; senza il suono non si propone nulla
 function mixes() {
@@ -1253,7 +1253,7 @@ function gStep(a, b) {
     if (!same || p) parts.push(p ? `${p > 0 ? '+' : '−'}${Math.abs(p)}% BPM` : L('stesso BPM', 'same BPM'));
     if (Math.abs(g) > 0.08) cls = 'bad'; else if (Math.abs(g) > 0.045) cls = 'warn';
     const rec = Selecta.cut(MX.gen.get(a.id), MX.gen.get(b.id)), ga = genOf(a), gb = genOf(b);
-    if (rec !== null && rec > 0.3 && ga !== gb) { parts.push(L(`da ${ga} a ${gb}`, `${ga} to ${gb}`)); if (cls === 'ok') cls = 'warn'; } else if (k !== null && k < 0.5) { parts.push(L('cambia genere', 'genre shift')); if (cls === 'ok') cls = 'warn'; }
+    if (rec !== null && rec > 0.3 && ga !== gb) { parts.push(L(`da ${ga} a ${gb}`, `${ga} to ${gb}`)); if (cls === 'ok') cls = 'warn'; } else if (k !== null && k < 0.5) { parts.push(ga && ga === gb ? L('cambia stile', 'style shift') : L('cambia genere', 'genre shift')); if (cls === 'ok') cls = 'warn'; }
     if (d !== null && d > 1.2) { parts.push(L('suono diverso', 'different sound')); if (cls === 'ok') cls = 'warn'; }
     // tonalità ed energia di questa incisione: si segnalano solo i passaggi che si sentono
     const p1 = MX.feel.get(a.id), p2 = MX.feel.get(b.id), cl = same ? null : Selecta.clash(p1, p2);
@@ -1263,31 +1263,33 @@ function gStep(a, b) {
   if (a.year && b.year && Math.abs(a.year - b.year) > 8) parts.push(L(`${Math.abs(a.year - b.year)} anni di distanza`, `${Math.abs(a.year - b.year)} years apart`));
   return { cls, txt: parts.join(' · ') };
 }
+const genName = g => L(...(GEN[+g] || ['', '']));
 function gOpen(on) {
   $('#g-box').hidden = !on; $('#g-lead').hidden = on;
   $('#g-open').setAttribute('aria-expanded', String(on));
 }
 async function gMake(fresh) {
-  const start = D.tById.get(G.start);
-  if (!start) { toast(L('Prima scegli il brano di partenza.', 'Choose a starting tune first.')); $('#g-q').focus(); return; }
+  const hits = G.by === 'genre', start = hits ? null : D.tById.get(G.start), dir = hits ? 'genre' : G.dir;
+  if (!hits && !start) { toast(L('Prima scegli il brano di partenza.', 'Choose a starting tune first.')); $('#g-q').focus(); return; }
   await mixes();
   if (!MX.snd.size) { toast(L('I dati dei set non si sono caricati. Controlla la connessione e riprova.', 'The set data did not load. Check your connection and try again.')); return; }
-  const fixed = fresh ? [] : gOut().map((t, i) => [i, t]).filter(([i, t]) => i && i < G.n && G.lock.includes(t.id));
+  const fixed = fresh ? [] : gOut().map((t, i) => [i, t]).filter(([i, t]) => (i || hits) && i < G.n && (G.lock.includes(t.id) || (!i && G.lock.length)));
   if (fresh) G.rej = [];
   const ctx = gCtx(start);
   // la ricerca occupa il telefono per qualche secondo: prima si mostra che è partita
   const go = $('#g-go'), again = $('#g-again'), was = go.textContent;
   go.textContent = L('Preparo la scaletta…', 'Building the set…'); go.disabled = true; if (again) again.disabled = true;
   await new Promise(ok => setTimeout(ok, 40));
-  try { G.out = Selecta.build(ctx, { n: G.n, dir: G.dir, nrg: G.nrg, run: G.run, pv: G.pv, fixed, avoid: new Set(G.rej) }).map(t => t.id); } finally { go.textContent = was; go.disabled = false; if (again) again.disabled = false; }
-  GB.gen.clear(); GB.gen.add(start.riddim);
-  G.lock = fixed.map(([, t]) => t.id);
-  G.made = { n: G.n, pv: G.pv, dir: G.dir, nrg: G.nrg, run: G.run, blind: !MX.snd.has(start.id) };
+  try { G.out = Selecta.build(ctx, { n: G.n, dir, gen: +G.gen, nrg: G.nrg, run: G.run, pv: G.pv, fixed: new Map(fixed), avoid: new Set(G.rej) }).map(t => t.id); } finally { go.textContent = was; go.disabled = false; if (again) again.disabled = false; }
+  GB.gen.clear(); if (G.out.length) GB.gen.add(D.tById.get(G.out[0]).riddim);
+  G.lock = fixed.filter(([i]) => i).map(([, t]) => t.id);
+  G.made = { n: G.n, pv: G.pv, dir, gen: G.gen, nrg: G.nrg, run: G.run, blind: !hits && !MX.snd.has(start.id) };
+  if (!G.out.length) toast(L('Di questo genere non trovo brani adatti.', 'I found no suitable tunes for this genre.'));
   gSave(); renderGen();
   scrollToEl($('#g-res'), !matchMedia('(prefers-reduced-motion:reduce)').matches);
 }
 function gSwap(i) {
-  const list = gOut(), t = Selecta.swap(gCtx(list[0]), { pv: G.pv, dir: (G.made || G).dir, nrg: (G.made || G).dir === 'night' ? 'wave' : (G.made || G).nrg, avoid: new Set(G.rej) }, list, i);
+  const list = gOut(), t = Selecta.swap(gCtx(list[0]), { pv: G.pv, dir: (G.made || G).dir, gen: +(G.made || G).gen, nrg: (G.made || G).dir === 'night' ? 'wave' : (G.made || G).nrg, avoid: new Set(G.rej) }, list, i);
   if (!t) { toast(G.pv ? L('Non trovo altri brani adatti da ascoltare: togli la spunta «Solo brani che posso ascoltare».', 'No other suitable tunes to listen to: untick “Only tunes I can listen to”.') : L('Non trovo altri brani adatti qui.', 'No other suitable tunes here.')); return false; }
   G.rej.push(list[i].id); G.out[i] = t.id;
   gSave(); renderGen();
@@ -1305,25 +1307,26 @@ function renderGen() {
   $$('#g-form [data-g]').forEach(g => $$('.chip', g).forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === String(G[g.dataset.g])))));
   $('#g-pv').checked = G.pv;
   const rn = Selecta.riddims(G.n), r0 = Math.round(rn * 0.8), r1 = Math.round(rn * 1.4), hr = m => { const h = Math.round(G.n * m / 30) / 2; return h.toLocaleString(loc()); }, mins = m => Math.round(G.n * m / 5) * 5;
-  $('#g-est').textContent = (G.run === 'one' ? L('Un riddim diverso per ogni brano', 'A different riddim for every tune') : L(`Circa ${r0}–${r1} riddim`, `Around ${r0}–${r1} riddims`)) + '. ' +
+  $('#g-est').textContent = (G.run === 'one' ? L('Un riddim diverso per ogni brano', 'A different riddim for every tune') : G.by === 'genre' ? L('Più brani sui riddim che hanno più successi', 'Several tunes on the riddims with the most hits') : L(`Circa ${r0}–${r1} riddim`, `Around ${r0}–${r1} riddims`)) + '. ' +
     (G.n >= 50 ? L(`Da ${hr(1.5)} a ${hr(3)} ore, se ogni brano suona da 1 minuto e mezzo a 3.`, `${hr(1.5)} to ${hr(3)} hours, playing each tune for 1½ to 3 minutes.`) : L(`Da ${mins(1.5)} a ${mins(3)} minuti, se ogni brano suona da 1 minuto e mezzo a 3.`, `${mins(1.5)} to ${mins(3)} minutes, playing each tune for 1½ to 3.`));
-  const nt = G.dir === 'night'; $('#g-nrg-n').hidden = !nt; $$('#g-form [data-g="nrg"] .chip').forEach(b => { b.disabled = nt; if (nt) b.setAttribute('aria-pressed', 'false'); });
+  const hit = G.by === 'genre'; $('#g-gen').hidden = !hit; $('#g-tune').hidden = $('#g-dir').hidden = hit;
+  const nt = !hit && G.dir === 'night'; $('#g-nrg-n').hidden = !nt; $$('#g-form [data-g="nrg"] .chip').forEach(b => { b.disabled = nt; if (nt) b.setAttribute('aria-pressed', 'false'); });
   $('#g-from').hidden = !st;
   $('#g-from').innerHTML = st ? `${L('Si parte da', 'Starting from')} <b>${esc(st.title)}</b> · ${esc(names(st.artists))}${st.year ? ' · ' + st.year : ''}` : '';
   const ts = gOut(), box = $('#g-res');
   if (!ts.length) { box.innerHTML = ''; return; }
-  const made = G.made || {}, nr = new Set(ts.map(t => t.riddim)).size, alike = made.dir === 'same', few = ts.length < (made.n || 0) && !made.cut;
+  const made = G.made || {}, hits = made.dir === 'genre', nr = new Set(ts.map(t => t.riddim)).size, alike = made.dir === 'same', few = ts.length < (made.n || 0) && !made.cut;
   const es = ts.map(t => (MX.feel.get(t.id) || {}).e).filter(Boolean), tail = es.slice(-3), flat = made.nrg === 'rise' && es.length > 5 && tail.reduce((a, b) => a + b, 0) / tail.length - es[0] < 1;
   const bs = ts.map(t => MX.snd.get(t.id)).filter(Boolean).map(x => Math.round(Selecta.felt(x.bpm))), lo = Math.min(...bs), hi = Math.max(...bs), gn = genOf(ts[0]);
-  const thin = ts.length > GB.LONG && made.run === 'juggle' && made.dir !== 'night' && !few && nr > 1.6 * Selecta.riddims(ts.length);
-  box.innerHTML = `<h2>${L('La proposta', 'The suggestion')}</h2>
+  const thin = ts.length > GB.LONG && made.run === 'juggle' && made.dir !== 'night' && !hits && !few && nr > 1.6 * Selecta.riddims(ts.length);
+  box.innerHTML = `<h2>${hits ? L(`I classici: ${esc(genName(made.gen))}`, `Classics: ${esc(genName(made.gen))}`) : L('La proposta', 'The suggestion')}</h2>
     <p class="sub">${plur(ts.length, 'brano', 'brani')} ${L('su', 'on')} ${plur(nr, 'riddim', 'riddim')}. ${L('«Tieni» blocca un brano quando rifai la proposta, «Cambia» ne cerca un altro per quel posto.', '“Keep” holds a tune when you ask for another suggestion, “Change” finds another one for that spot.')}</p>
     ${alike && gn && bs.length ? `<p class="g-line">${L('Genere', 'Genre')}: <b>${esc(gn)}</b> · ${lo === hi ? lo : `${lo}–${hi}`} BPM</p>` : ''}
     ${curve(ts)}
     ${alike && !gn ? `<p class="g-warn">${L('Del brano di partenza non conosco l’anno, quindi non posso garantire lo stesso genere.', 'I do not know the year of the starting tune, so I cannot guarantee the same genre.')}</p>` : ''}
     ${few && alike ? `<p class="g-warn">${L(`Con questo genere e questo tempo ho trovato solo ${plur(ts.length, 'brano', 'brani')} su ${made.n}. Per averne di più scegli «Resta in zona»${made.pv ? ' o togli la spunta «Solo brani che posso ascoltare»' : ''}.`, `With this genre and tempo I only found ${ts.length} of ${made.n} tunes. For more, choose “Same vibe”${made.pv ? ' or untick “Only tunes I can listen to”' : ''}.`)}</p>` : few ? `<p class="g-warn">${L(`Ho trovato solo ${plur(ts.length, 'brano adatto', 'brani adatti')} su ${made.n}.`, `I only found ${ts.length} suitable tunes out of ${made.n}.`)} ${made.pv ? L('Togli la spunta «Solo brani che posso ascoltare» per avere più scelta.', 'Untick “Only tunes I can listen to” for a wider choice.') : ''}</p>` : ''}
     ${thin ? `<p class="g-warn">${L('Serie corte: di questo genere l’archivio ha poche versioni ascoltabili per ogni riddim. Con «Come una serata» le serie si allungano, perché il set passa anche dai generi successivi.', 'Short runs: for this genre the archive has few playable versions of each riddim. “Like a night out” gives longer runs, because the set moves on through later genres too.')}</p>` : ''}
-    ${flat ? `<p class="g-warn">${L('L’energia sale poco: il brano di partenza è già tra i più carichi del suo genere. Per un crescendo più lungo parti da un brano più tranquillo.', 'The energy only rises a little: the starting tune is already among the most energetic of its genre. For a longer build-up, start from a calmer tune.')}</p>` : ''}
+    ${flat ? `<p class="g-warn">${hits ? L('L’energia sale poco: i brani più famosi di questo genere hanno quasi tutti la stessa carica.', 'The energy only rises a little: the best-known tunes of this genre are nearly all equally energetic.') : L('L’energia sale poco: il brano di partenza è già tra i più carichi del suo genere. Per un crescendo più lungo parti da un brano più tranquillo.', 'The energy only rises a little: the starting tune is already among the most energetic of its genre. For a longer build-up, start from a calmer tune.')}</p>` : ''}
     ${made.blind ? `<p class="g-warn">${L('Del brano di partenza non conosco il tempo misurato: uso quello del suo riddim, quindi il primo passaggio è meno sicuro.', 'I have no measured tempo for the starting tune, so I use its riddim’s: the first switch is less certain.')}</p>` : ''}
     <div class="set-actions"><button type="button" id="g-play">${icon('play')} ${L('Ascolta la proposta', 'Play the suggestion')}</button><button type="button" id="g-again" class="ghost">${L('Proponine un altro', 'Suggest another')}</button><button type="button" id="g-save">${L('Salva come nuovo set', 'Save as a new set')}</button></div>
     ${allBtn(ts, 'gen')}${setRows(ts, ts.map((t, i) => {
@@ -1333,12 +1336,12 @@ function renderGen() {
     const same = (p && p.riddim === t.riddim) || (ts[i + 1] && ts[i + 1].riddim === t.riddim), fl = MX.feel.get(t.id), key = fl && fl.key ? fl.key + (fl.sure < 0.6 ? '?' : '') : mix.keyOk && mix.key ? esc(mix.key) : '';
     return `<li data-i="${i}" class="${same ? 'same' : ''}${keep ? ' keep' : ''}${p && p.riddim !== t.riddim ? ' nr' : ''}"><div>${tr ? `<span class="tr ${tr.cls}">${esc(tr.txt)}</span><br>` : ''}<b><a class="tt-l" href="#brano-${t.id}">${esc(t.title)}</a></b> <span class="m">· ${esc(names(t.artists)) || unkArtist()} · ${t.year || noYear()}</span><br>
       <span class="m">${dot(r.style)} <a href="#riddim-${r.id}">${esc(r.name || '')}</a>${bpm ? ' · ' + Math.round(bpm) + ' BPM' : ''}${key ? ' · ' + key : ''}${nrg(t)}</span>${note ? `${MX.feel.has(t.id) ? '' : '<br>'}<span class="m g-note">${note}</span>` : ''}</div>
-      <div class="ctl"><button type="button" data-gp="${i}" aria-label="${L('Ascolta', 'Play')} ${esc(t.title)}"${can === 0 ? ' disabled' : ''}>${icon('play')}</button>${i ? `<button type="button" data-gk="${i}" aria-pressed="${keep}" aria-label="${L('Tieni', 'Keep')}: ${esc(t.title)}">${keep ? '✓ ' : ''}${L('Tieni', 'Keep')}</button><button type="button" data-gc="${i}" aria-label="${L('Cambia', 'Change')}: ${esc(t.title)}">${L('Cambia', 'Change')}</button><button type="button" data-gx="${i}" aria-label="${L('Togli', 'Remove')}: ${esc(t.title)}">×</button>` : `<span class="m">${L('partenza', 'start')}</span>`}</div></li>`;
+      <div class="ctl"><button type="button" data-gp="${i}" aria-label="${L('Ascolta', 'Play')} ${esc(t.title)}"${can === 0 ? ' disabled' : ''}>${icon('play')}</button>${i ? `<button type="button" data-gk="${i}" aria-pressed="${keep}" aria-label="${L('Tieni', 'Keep')}: ${esc(t.title)}">${keep ? '✓ ' : ''}${L('Tieni', 'Keep')}</button><button type="button" data-gc="${i}" aria-label="${L('Cambia', 'Change')}: ${esc(t.title)}">${L('Cambia', 'Change')}</button><button type="button" data-gx="${i}" aria-label="${L('Togli', 'Remove')}: ${esc(t.title)}">×</button>` : `<span class="m">${hits ? L('apertura', 'opener') : L('partenza', 'start')}</span>`}</div></li>`;
   }), 'gen', ' gl')}`;
   warmSoon(G.out); // le anteprime della proposta: gli indirizzi si chiedono tutti insieme, prima che servano
 }
 function gStart(id) {
-  G.start = id; G.out = []; G.lock = []; G.rej = [];
+  G.by = 'tune'; G.start = id; G.out = []; G.lock = []; G.rej = [];
   $('#g-q').value = ''; $('#g-sug').hidden = true;
   gSave(); renderGen();
 }
@@ -1360,13 +1363,14 @@ function setupGen() {
     if (!b) return;
     const k = b.parentNode.dataset.g;
     G[k] = k === 'n' ? +b.dataset.v : b.dataset.v;
+    if ((k === 'by' || k === 'gen') && G.made && (G.by !== (G.made.dir === 'genre' ? 'genre' : 'tune') || (G.by === 'genre' && G.gen !== G.made.gen))) { G.out = []; G.lock = []; G.rej = []; } // altro genere, altra proposta
     gSave(); renderGen();
   });
   $('#g-pv').addEventListener('change', e => { G.pv = e.target.checked; gSave(); });
   $('#g-form').addEventListener('submit', e => {
     e.preventDefault();
     const first = $('#g-sug [data-gs]');
-    if (!$('#g-sug').hidden && first && $('#g-q').value.trim()) { gStart(+first.dataset.gs); return; } // Invio nella ricerca: sceglie il primo
+    if (G.by === 'tune' && !$('#g-sug').hidden && first && $('#g-q').value.trim()) { gStart(+first.dataset.gs); return; } // Invio nella ricerca: sceglie il primo
     gMake(!G.lock.length);
   });
   $('#g-res').addEventListener('click', e => {
@@ -1377,7 +1381,7 @@ function setupGen() {
     else if (b.id === 'g-again') gMake(!G.lock.length);
     else if (b.id === 'g-save') {
       const st = D.tById.get(G.out[0]), id = 's' + Date.now();
-      U.sets.list.push({ id, name: L('Da ', 'From ') + st.title, items: G.out.slice() }); U.sets.cur = id;
+      U.sets.list.push({ id, name: (G.made || {}).dir === 'genre' ? L('Classici ', 'Classics: ') + genName(G.made.gen) : L('Da ', 'From ') + st.title, items: G.out.slice() }); U.sets.cur = id;
       saveUser(); G.out = []; G.lock = []; G.rej = []; gSave(); renderGen(); gOpen(false); renderSet();
       toast(L(`Salvato: ${quot(esc(curSet().name))}. Con «Rinomina» gli dai il nome che vuoi; più sotto lo porti su Spotify o Apple Music.`, `Saved: ${quot(esc(curSet().name))}. Use “Rename” to give it your own name; further down you can take it to Spotify or Apple Music.`), 6000);
       scrollToEl($('.set-head'), false);
