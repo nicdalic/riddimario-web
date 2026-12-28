@@ -1332,7 +1332,7 @@ function renderGen() {
     ${allBtn(ts, 'gen')}${setRows(ts, ts.map((t, i) => {
     const r = D.rById.get(t.riddim) || {}, mix = riddimMix(t.riddim), p = ts[i - 1], tr = p ? gStep(p, t) : null, sd = MX.snd.get(t.id), bpm = sd ? Selecta.felt(sd.bpm) : 0, keep = G.lock.includes(t.id);
     const seen = p && p.riddim !== t.riddim ? MX.pairs.get(p.riddim + '>' + t.riddim) : 0, mx = MX.tunes.get(t.id) || 0, can = canPlay(t);
-    const hop = hits && p && p.riddim !== t.riddim, voice = hop && t.artists.some(a => p.artists.includes(a)), near = hop && !seen && MX.near && MX.near.get(p.riddim < t.riddim ? p.riddim + '>' + t.riddim : t.riddim + '>' + p.riddim);
+    const hop = p && p.riddim !== t.riddim, voice = hop && t.artists.some(a => p.artists.includes(a)), near = hop && !seen && MX.near && MX.near.get(p.riddim < t.riddim ? p.riddim + '>' + t.riddim : t.riddim + '>' + p.riddim);
     const note = [voice ? L('stesso artista, fa da ponte', 'same artist, bridges the riddims') : '', near ? L('riddim già suonati insieme nei mixtape', 'riddims played together on mixtapes') : '', seen ? L(`passaggio usato in ${plur(seen, 'mixtape', 'mixtape')}`, `this switch is used on ${plur(seen, 'mixtape', 'mixtapes')}`) : '', mx > 1 ? L(`brano in ${mx} mixtape`, `tune on ${mx} mixtapes`) : '', can === 0 ? L('nessuna anteprima', 'no preview') : can < 0 ? L('anteprima da controllare', 'preview not checked yet') : ''].filter(Boolean).join(' · ');
     const same = (p && p.riddim === t.riddim) || (ts[i + 1] && ts[i + 1].riddim === t.riddim), fl = MX.feel.get(t.id), key = fl && fl.key ? fl.key + (fl.sure < 0.6 ? '?' : '') : mix.keyOk && mix.key ? esc(mix.key) : '';
     return `<li data-i="${i}" class="${same ? 'same' : ''}${keep ? ' keep' : ''}${p && p.riddim !== t.riddim ? ' nr' : ''}"><div>${tr ? `<span class="tr ${tr.cls}">${esc(tr.txt)}</span><br>` : ''}<b><a class="tt-l" href="#brano-${t.id}">${esc(t.title)}</a></b> <span class="m">· ${esc(names(t.artists)) || unkArtist()} · ${t.year || noYear()}</span><br>
@@ -1780,6 +1780,91 @@ async function cue(t) {
 function cueNext() {
   for (let i = P.pos + 1; i < P.q.length && i < P.pos + 12; i++) { const t = D.tById.get(P.q[i]); if (t && canPlay(t) !== 0) { cue(t); return; } }
 }
+// secondi già scaricati davanti al punto d'ascolto; Infinity se il resto del brano è tutto arrivato
+function ahead(el) {
+  const b = el.buffered, t = el.currentTime, n = el.duration;
+  for (let i = 0; i < b.length; i++) if (b.start(i) <= t + 0.3 && b.end(i) > t) return Number.isFinite(n) && b.end(i) >= n - 0.5 ? Infinity : b.end(i) - t;
+  return 0;
+}
+/* Il brano dopo si scarica solo quando quello che suona è arrivato tutto: con poca rete i due si rubavano la banda e l'ascolto si spezzava all'inizio.
+   Se il browser non dice mai «tutto arrivato», si parte comunque negli ultimi quattro secondi. */
+function cueSoon() {
+  clearTimeout(cueNext.h);
+  cueNext.h = setTimeout(() => {
+    if (audio.paused) return; // riparte con «playing»
+    if (P.src === 'file' || ahead(audio) === Infinity || (dur() && dur() - audio.currentTime < 4)) cueNext(); else cueSoon();
+  }, 700);
+}
+// il piatto libero smette di scaricare
+function drop(d) { d.tok++; d.id = 0; d.pre = false; d.el.pause(); d.el.removeAttribute('src'); d.el.load(); }
+/* Aspetta una scorta sufficiente per suonare senza interruzioni: quanta, dipende da quanto corre la rete (di solito un attimo, al massimo 8 secondi di musica).
+   A schermo spento non si aspetta mai: un telefono senza suono addormenta la pagina. */
+async function fill(el, alive) {
+  const t0 = Date.now();
+  let a0 = 0, t1 = 0, last = 0, seen = t0;
+  while (alive() && el.paused && !el.error && !document.hidden) {
+    const a = ahead(el), now = Date.now(), n = Number.isFinite(el.duration) ? el.duration - el.currentTime : 30;
+    if (a >= 8) return;
+    if (a > last + 0.05) { if (!t1) { t1 = now; a0 = a; } last = a; seen = now; }
+    const rate = now - t1 > 250 ? (a - a0) / ((now - t1) / 1000) : 0;
+    if (t1 && a >= Math.max(1.5, Math.min(8, n * (1 - 0.8 * rate)))) return;
+    if (now - t0 > 12000 || now - seen > 5000) return; // rete ferma: si prova lo stesso
+    await new Promise(ok => setTimeout(ok, 80));
+  }
+}
+// rimasto senza dati a metà brano: meglio una sosta sola che tanti singhiozzi
+async function refill() {
+  const my = P.tok, el = audio, alive = () => my === P.tok && P.fill === my && el === audio;
+  P.fill = my;
+  const d = idle();
+  if (d.id && ahead(d.el) !== Infinity) drop(d);
+  el.pause();
+  await fill(el, alive);
+  if (!alive()) return;
+  P.fill = 0;
+  if (!el.error) el.play().catch(() => {});
+}
+/* La linea è caduta a metà brano (galleria, ascensore): si ricarica e si riprende da dov'era. Safari in questi casi non segnala nulla e resterebbe fermo
+   per sempre: per questo ogni secondo si guarda se arriva qualcosa. Dopo tre tentativi si passa al brano dopo; senza rete si aspetta che torni. */
+async function rescue() {
+  const my = P.tok, el = audio, at = Math.max(P.at || 0, el.currentTime || 0), src = el.getAttribute('src');
+  P.tries = (P.tries || 0) + 1;
+  P.fill = my; P.still = Date.now();
+  el.pause(); playState();
+  await new Promise(ok => { el.addEventListener('loadedmetadata', ok, { once: true }); setTimeout(ok, 6000); el.src = src; el.load(); });
+  const alive = () => my === P.tok && P.fill === my && el === audio;
+  if (!alive()) return;
+  if (at > 0.3 && el.readyState) { el.currentTime = at; await new Promise(ok => { el.addEventListener('seeked', ok, { once: true }); setTimeout(ok, 3000); }); }
+  await fill(el, alive);
+  if (!alive()) return;
+  P.fill = 0;
+  el.play().then(() => { if (my === P.tok && P.src === 'load') showPlayer(D.tById.get(P.q[P.pos]), 'apple'); }).catch(() => {});
+}
+// l'anteprima non era raggiungibile: si riprova lo stesso brano, se nel frattempo non se n'è scelto un altro
+function again(tok) {
+  if (tok !== P.tok || P.wait !== tok) return;
+  if (navigator.onLine === false) { setTimeout(again, 15000, tok); return; }
+  P.wait = 0; S.netBlocked = 0;
+  if (P.at > 0 && audio.getAttribute('src')) { P.tries = 0; showPlayer(D.tById.get(P.q[P.pos]), 'load'); rescue(); } else playAt(P.pos);
+}
+function watch() {
+  const live = (P.src === 'apple' || P.src === 'load') && !audio.ended && (!audio.paused || P.fill && P.fill === P.tok), sig = P.tok + ' ' + audio.currentTime + ' ' + ahead(audio);
+  if (!live || sig !== P.sig || navigator.onLine === false) { P.sig = sig; P.still = Date.now(); return; }
+  if (Date.now() - P.still < 6000) return;
+  P.still = Date.now();
+  if ((P.tries || 0) < 3) rescue(); else giveUp();
+}
+// il brano non si riesce a suonare: si avvisa e si passa oltre
+function giveUp() {
+  const t = D.tById.get(P.q[P.pos]);
+  P.fill = 0;
+  audio.pause();
+  toast(L(`Non riesco a riprodurre ${t ? '«' + esc(t.title) + '»' : 'questo brano'}: il formato non è letto da questo browser o il file non è raggiungibile.`, `I cannot play ${t ? '“' + esc(t.title) + '”' : 'this tune'}: this browser does not read the format, or the file cannot be reached.`), 5000);
+  if ((P.src === 'apple' || P.src === 'load') && t && navigator.onLine !== false) { delete U.prev[t.id]; store.set('prev', U.prev); } // indirizzo scaduto: la prossima volta si ricerca
+  showPlayer(t, 'bad');
+  const my = P.tok;
+  if (P.pos < P.q.length - 1) setTimeout(() => { if (my === P.tok) playAt(P.pos + 1); }, 1500);
+}
 const playable = id => { const t = D.tById.get(id); return !!t && canPlay(t) !== 0; };
 async function apple(kind, params, quiet) { // quiet: richiesta fatta in anticipo; se va male non blocca l'ascolto
   let res;
@@ -1794,7 +1879,7 @@ async function apple(kind, params, quiet) { // quiet: richiesta fatta in anticip
     return j && Array.isArray(j.results) ? j.results : null;
   } catch (e) {
     // rete assente o richiesta bloccata (succede dentro claude.ai): si riprova tra un minuto
-    if (e && e.name !== 'AbortError' && !quiet) S.netBlocked = Date.now();
+    if (!quiet) S.netBlocked = Date.now();
     return null;
   }
 }
@@ -1996,7 +2081,7 @@ async function measureLibrary() {
 // da dove viene il suono, nella lingua scelta; si riscrive anche quando si cambia lingua
 function srcText() {
   const k = P.src, from = P.from ? L(' da ', ' from ') + L(P.from.replace(/“/g, '«').replace(/”/g, '»'), P.from) : '';
-  return { find: L('cerco…', 'searching…'), file: L('file locale', 'local file'), apple: L('anteprima Apple Music', 'Apple Music preview') + from, none: L('non disponibile', 'not available'), bad: L('non riproducibile', 'cannot be played') }[k]
+  return { find: L('cerco…', 'searching…'), load: L('carico…', 'loading…'), wait: L('aspetto la rete…', 'waiting for the network…'), file: L('file locale', 'local file'), apple: L('anteprima Apple Music', 'Apple Music preview') + from, none: L('non disponibile', 'not available'), bad: L('non riproducibile', 'cannot be played') }[k]
     + (P.tap ? L(' · tocca play per avviare', ' · tap play to start') : '');
 }
 function showPlayer(t, src, tap) {
@@ -2017,10 +2102,10 @@ async function playAt(pos, dir = 1) {
   if (!t) { if (pos + dir >= 0 && pos + dir < P.q.length) playAt(pos + dir, dir); return; }
   const my = ++P.tok;
   clearTimeout(cueNext.h); // il brano dopo si prepara solo quando questo suona: prima gli toglierebbe banda
-  P.pos = pos;
+  P.pos = pos; P.at = 0; P.fill = 0; P.tries = 0;
   const d = idle(), hot = d.id === t.id && !LIB.byTune.has(t.id); // già pronto sull'altro piatto
   LV.msg = levelOf(t, d);
-  if (!audio.ended) levelTell({ flush: true }); // a fine brano si lascia finire la coda, se si salta no
+  if (!audio.ended) levelTell({ flush: true, hold: true }); // a fine brano si lascia finire la coda, se si salta no
   audio.pause();
   if (hot) {
     P.from = d.from[1] || '';
@@ -2028,7 +2113,7 @@ async function playAt(pos, dir = 1) {
     if (d.pre || d.el.currentTime > 0.05) rewind(d);
     use(1 - cur);
   } else { if (d.pre) { d.tok++; d.id = 0; rewind(d); } DK[cur].id = 0; }
-  levelTell(LV.msg);
+  levelTell({ ...LV.msg, hold: true }); // muto fino a «play»: nulla del pre-ascolto deve sfuggire
   cue.want = null;
   if (M.stop) M.stop();
   if (P.url) { URL.revokeObjectURL(P.url); P.url = ''; }
@@ -2053,20 +2138,35 @@ async function playAt(pos, dir = 1) {
     const why = busy ? L('Apple Music non accetta altre richieste per ora: riprova tra un minuto.', 'Apple Music is not accepting more requests right now: try again in a minute.')
       : tired ? L('Dodici brani di fila senza anteprima: mi fermo qui. Premi avanti per continuare.', 'Twelve tunes in a row without a preview: stopping here. Press next to carry on.') : offline ? L('Le anteprime non si caricano: controlla la connessione. Dentro claude.ai sono bloccate: funzionano sul sito nicdalic.github.io/riddimario-web.', 'Previews are not loading: check your connection. They are blocked inside claude.ai: they work on nicdalic.github.io/riddimario-web.') : L('Nessuna anteprima trovata per questo brano.', 'No preview found for this tune.');
     const skip = P.q.length > 1 && pos + dir >= 0 && pos + dir < P.q.length && !offline && !busy && !tired;
-    if (!skip) toast(`${esc(why)} ${ytLink(t)}`, 6000);
+    if (!skip && !(offline && P.waits)) toast(`${esc(why)} ${ytLink(t)}`, 6000);
     if (!skip) discs().then(() => { ytSync(); checkVideo(t); });
     audio.removeAttribute('src'); audio.load();
+    if (offline && !busy && (P.waits || 0) < 20) { // in galleria: il set non si ferma, si riprova ogni 15 secondi e appena la rete torna
+      P.wait = my; P.waits = (P.waits || 0) + 1;
+      showPlayer(t, 'wait');
+      setTimeout(again, 15000, my);
+      return;
+    }
     showPlayer(t, 'none');
     if (skip) setTimeout(() => { if (my === P.tok) playAt(pos + dir, dir); }, 250);
     if (tired) P.miss = 0;
     return;
   }
-  P.miss = 0;
+  P.miss = P.waits = 0;
   const apple = label === 'apple';
-  const load = () => { if (apple) audio.crossOrigin = 'anonymous'; else audio.removeAttribute('crossorigin'); audio.src = src; };
+  const load = () => { if (apple) audio.crossOrigin = 'anonymous'; else audio.removeAttribute('crossorigin'); audio.preload = 'auto'; audio.src = src; };
   if (!hot) load();
   let blocked = false;
-  const go = async () => { blocked = false; try { await audio.play(); } catch (e) { blocked = e && e.name === 'NotAllowedError'; } };
+  const alive = () => my === P.tok && P.fill === my;
+  const go = async () => {
+    blocked = false;
+    if (audio.seeking) await new Promise(ok => { audio.addEventListener('seeked', ok, { once: true }); setTimeout(ok, 400); }); // tornato a capo dal pre-ascolto: prima si finisce di riavvolgere
+    if (apple && my === P.tok && LV.ctx && !LV.off) { P.fill = my; if (ahead(audio) < 8) showPlayer(t, 'load'); playState(); await fill(audio, alive); if (!alive()) return; P.fill = 0; if (audio.error) return; }
+    if (my !== P.tok) return;
+    if (hot) levelTell(LV.msg); // da qui si sente
+    try { await audio.play(); } catch (e) { blocked = e && e.name === 'NotAllowedError'; }
+    if (my === P.tok && P.wait === my) return; // la rete è caduta proprio ora: ci pensa «again»
+  };
   await go();
   if (blocked && hot && my === P.tok) { use(1 - cur); levelTell(LV.msg); load(); await go(); } // il secondo piatto non può partire da solo: si torna al primo
   if (my !== P.tok) return;
@@ -2079,12 +2179,14 @@ const dur = () => Number.isFinite(audio.duration) && audio.duration > 0 ? audio.
 function deckEvents(d) {
   const on = (ev, f) => d.el.addEventListener(ev, () => { if (d.el === audio && d.el.getAttribute('src') !== SILENT) f(); });
   on('play', () => { playState(); if (LV.on && LV.ctx.state !== 'running') LV.ctx.resume().catch(() => {}); levelTell({ hold: false }); });
-  on('playing', () => { lockState(); clearTimeout(cueNext.h); cueNext.h = setTimeout(cueNext, 700); });
+  on('playing', () => { lockState(); cueSoon(); });
+  on('waiting', () => { if (P.src === 'apple' && !P.fill && !audio.error && audio.currentTime > 0.05 && !audio.ended && !audio.seeking && !document.hidden) refill(); });
   on('pause', () => { playState(); if (!audio.ended) levelTell({ hold: true }); });
   on('seeking', () => { if (audio.currentTime > 0.05 || !audio.paused) levelTell({ flush: true }); });
   on('ended', () => { if (M.stop) M.stop(); if (P.pos < P.q.length - 1) playAt(P.pos + 1); });
   on('loadstart', () => { $('#p-seek').value = '0'; });
   on('timeupdate', () => {
+    if (audio.currentTime > 0) P.at = audio.currentTime;
     const n = dur();
     if (!n || P.seeking) return;
     $('#p-seek').value = String(Math.round(audio.currentTime / n * 1000));
@@ -2094,16 +2196,19 @@ function deckEvents(d) {
   // file che il browser non sa leggere (es. ogg su Safari) o anteprima non più valida: si avvisa e si passa oltre
   on('error', () => {
     if (!audio.getAttribute('src')) return;
-    const t = D.tById.get(P.q[P.pos]);
-    toast(L(`Non riesco a riprodurre ${t ? '«' + esc(t.title) + '»' : 'questo brano'}: il formato non è letto da questo browser o il file non è raggiungibile.`, `I cannot play ${t ? '“' + esc(t.title) + '”' : 'this tune'}: this browser does not read the format, or the file cannot be reached.`), 5000);
-    if (P.src === 'apple' && t) { delete U.prev[t.id]; store.set('prev', U.prev); } // indirizzo scaduto: la prossima volta si ricerca
-    showPlayer(t, 'bad');
-    const my = P.tok;
-    if (P.pos < P.q.length - 1) setTimeout(() => { if (my === P.tok) playAt(P.pos + 1); }, 1500);
+    if ((P.src === 'apple' || P.src === 'load') && navigator.onLine === false) { // senza rete non si scorre a vuoto tutta la scaletta: si aspetta
+      P.fill = 0; P.wait = P.tok;
+      audio.pause(); showPlayer(D.tById.get(P.q[P.pos]), 'wait'); playState();
+      setTimeout(again, 15000, P.tok);
+      toast(L('Sei senza rete: riprendo da qui appena torna.', 'You are offline: I will pick up from here when the connection is back.'), 5000);
+      return;
+    }
+    const net = (P.src === 'apple' || P.src === 'load') && (audio.error && audio.error.code === 2 || P.at > 0);
+    if (net && (P.tries || 0) < 3) { const my = P.tok; setTimeout(() => { if (my === P.tok && audio.error) rescue(); }, 800); } else giveUp();
   });
   // il pre-ascolto dell'altro piatto fa cambiare idea al telefono: finito quello, si ribadisce che cosa sta suonando
   for (const ev of ['play', 'pause', 'loadedmetadata']) d.el.addEventListener(ev, () => { if (d.el !== audio && !audio.paused) lockState(); });
-  d.el.addEventListener('error', () => { if (d.el !== audio && d.id) { delete U.prev[d.id]; d.id = 0; d.pre = false; } });
+  d.el.addEventListener('error', () => { if (d.el !== audio && d.id) { if (navigator.onLine !== false && !(d.el.error && d.el.error.code === 2)) delete U.prev[d.id]; d.id = 0; d.pre = false; } });
   d.el.addEventListener('ended', () => { if (d.el !== audio && d.pre) rewind(d); });
 }
 function lockState() { // stato e posizione per la schermata di blocco
@@ -2146,9 +2251,10 @@ function renderQueue() {
   playState();
 }
 function playState() {
-  $('#p-play').innerHTML = icon(audio.paused ? 'play' : 'pause');
-  $('#p-play').setAttribute('aria-label', audio.paused ? L('Riproduci', 'Play') : L('Pausa', 'Pause'));
-  document.body.classList.toggle('playing', !audio.paused);
+  const off = audio.paused && !(P.fill && P.fill === P.tok); // mentre aspetta i dati è «in riproduzione»
+  $('#p-play').innerHTML = icon(off ? 'play' : 'pause');
+  $('#p-play').setAttribute('aria-label', off ? L('Riproduci', 'Play') : L('Pausa', 'Pause'));
+  document.body.classList.toggle('playing', !off);
   if (audio.getAttribute('src') && audio.getAttribute('src') !== SILENT) lockState();
 }
 
@@ -2505,7 +2611,7 @@ function aboutEn(m, o, st, byYear) {
 /* ---------- navigazione ---------- */
 function setHeaderVar() { document.documentElement.style.setProperty('--hdr', document.querySelector('header').offsetHeight + 'px'); }
 addEventListener('resize', setHeaderVar);
-addEventListener('online', () => { S.netBlocked = 0; });
+addEventListener('online', () => { S.netBlocked = 0; again(P.tok); });
 const VIEW_TITLE = { riddim: ['Riddim', 'Riddims'], artisti: ['Artisti', 'Artists'], classifiche: ['Classifiche', 'Charts'], set: ['Il mio set', 'My set'], libreria: ['Libreria', 'Library'], fonti: ['Fonti', 'About'] };
 const HOME_TITLE = () => 'Riddimario · ' + L('Archivio dei riddim reggae, dub e dancehall', 'The archive of reggae, dub and dancehall riddims');
 const viewTitle = v => v === 'riddim' ? HOME_TITLE() : `${L(...(VIEW_TITLE[v] || ['', '']))} · Riddimario`;
@@ -2957,7 +3063,7 @@ function bind() {
   });
 
   // lettore
-  $('#p-play').addEventListener('click', () => { if (audio.paused) { if (audio.getAttribute('src')) audio.play().catch(() => {}); else playAt(P.pos); } else audio.pause(); });
+  $('#p-play').addEventListener('click', () => { if (P.fill && P.fill === P.tok) { P.fill = 0; playState(); } else if (audio.error) { P.wait = P.tok; again(P.tok); } else if (audio.paused) { if (audio.getAttribute('src')) audio.play().catch(() => {}); else playAt(P.pos); } else audio.pause(); });
   $('#p-next').addEventListener('click', () => { if (P.pos < P.q.length - 1) playAt(P.pos + 1); else toast(L('È l\'ultimo brano della coda.', 'This is the last tune in the queue.'), 1800); });
   // «precedente» dopo i primi secondi riparte dall'inizio del brano, come nei lettori musicali
   $('#p-prev').addEventListener('click', () => { if (audio.currentTime > 3 || P.pos <= 0) audio.currentTime = 0; else playAt(P.pos - 1, -1); });
@@ -2967,6 +3073,7 @@ function bind() {
   for (const ev of ['touchend', 'click', 'keydown']) addEventListener(ev, levelInit, { capture: true, passive: true });
   addEventListener('pointerdown', e => { const b = e.target.closest && e.target.closest('[data-play],[data-gp],[data-sp]'); if (b) warm([b.dataset.play ? +b.dataset.play : b.dataset.gp ? G.out[+b.dataset.gp] : curSet().items[+b.dataset.sp]]); }, { capture: true, passive: true });
   for (const d of DK) deckEvents(d);
+  setInterval(watch, 1000);
   $('#p-seek').addEventListener('pointerdown', () => { P.seeking = true; });
   addEventListener('pointerup', () => { P.seeking = false; });
   $('#p-seek').addEventListener('input', e => { const d = dur(); if (d) audio.currentTime = e.target.value / 1000 * d; });
