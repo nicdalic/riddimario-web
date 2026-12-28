@@ -1228,7 +1228,7 @@ function mixes() {
     if (g.length === D.T.length * 3) MX.gen = new Map(D.T.map((t, i) => [t.id, Selecta.genre(g, i)]));
     const wd = new Map(w.map(r => [r[0], { o: r[1] < 0 ? null : r[1] / 100, w: r.slice(2).map(x => x / 100) }])), none = { o: null, w: null };
     MX.snd = new Map(s.map(r => [r[0], { ...(wd.get(r[0]) || none), bpm: r[1] / 10, y: r[2], v: r.length > 4 ? r.slice(4).map(x => x / 20) : null }]));
-    MX.tunes = new Map(j.tunes); MX.pairs = new Map(j.pairs.map(([a, b, n]) => [a + '>' + b, n])); }).catch(() => { MX.wait = null; });
+    MX.tunes = new Map(j.tunes); MX.pairs = new Map(j.pairs.map(([a, b, n]) => [a + '>' + b, n])); MX.near = new Map((j.near || []).map(([a, b, n]) => [a + '>' + b, n / 100])); }).catch(() => { MX.wait = null; });
   return MX.wait;
 }
 const gSave = () => store.set('gen', G);
@@ -1238,7 +1238,7 @@ function gCtx(start) {
     if (!rs.has(id)) { const r = D.rById.get(id) || {}, m = riddimMix(id); rs.set(id, { year: r.year, fam: r.root, bpm: m.bpm, key: m.keyOk ? m.key : '' }); }
     return rs.get(id);
   };
-  return { start, tunes: D.T, rid, snd: MX.snd, gen: id => MX.gen.get(id) || null, feel: id => MX.feel.get(id) || null, can: canPlay, mx: MX.tunes, pairs: MX.pairs };
+  return { start, tunes: D.T, rid, snd: MX.snd, gen: id => MX.gen.get(id) || null, feel: id => MX.feel.get(id) || null, can: canPlay, mx: MX.tunes, pairs: MX.pairs, near: MX.near };
 }
 // generi di registrazione, nell'ordine di tools/build_genre.py
 const GEN = [['ska', 'ska'], ['rocksteady', 'rocksteady'], ['early reggae', 'early reggae'], ['roots', 'roots'], ['rub-a-dub', 'rub-a-dub'], ['digital', 'digital'], ['ragga anni ’90', '’90s ragga'], ['dancehall', 'dancehall'], ['one drop', 'one drop'], ['soca', 'soca']];
@@ -1332,7 +1332,8 @@ function renderGen() {
     ${allBtn(ts, 'gen')}${setRows(ts, ts.map((t, i) => {
     const r = D.rById.get(t.riddim) || {}, mix = riddimMix(t.riddim), p = ts[i - 1], tr = p ? gStep(p, t) : null, sd = MX.snd.get(t.id), bpm = sd ? Selecta.felt(sd.bpm) : 0, keep = G.lock.includes(t.id);
     const seen = p && p.riddim !== t.riddim ? MX.pairs.get(p.riddim + '>' + t.riddim) : 0, mx = MX.tunes.get(t.id) || 0, can = canPlay(t);
-    const note = [seen ? L(`passaggio usato in ${plur(seen, 'mixtape', 'mixtape')}`, `this switch is used on ${plur(seen, 'mixtape', 'mixtapes')}`) : '', mx > 1 ? L(`brano in ${mx} mixtape`, `tune on ${mx} mixtapes`) : '', can === 0 ? L('nessuna anteprima', 'no preview') : can < 0 ? L('anteprima da controllare', 'preview not checked yet') : ''].filter(Boolean).join(' · ');
+    const hop = hits && p && p.riddim !== t.riddim, voice = hop && t.artists.some(a => p.artists.includes(a)), near = hop && !seen && MX.near && MX.near.get(p.riddim < t.riddim ? p.riddim + '>' + t.riddim : t.riddim + '>' + p.riddim);
+    const note = [voice ? L('stesso artista, fa da ponte', 'same artist, bridges the riddims') : '', near ? L('riddim già suonati insieme nei mixtape', 'riddims played together on mixtapes') : '', seen ? L(`passaggio usato in ${plur(seen, 'mixtape', 'mixtape')}`, `this switch is used on ${plur(seen, 'mixtape', 'mixtapes')}`) : '', mx > 1 ? L(`brano in ${mx} mixtape`, `tune on ${mx} mixtapes`) : '', can === 0 ? L('nessuna anteprima', 'no preview') : can < 0 ? L('anteprima da controllare', 'preview not checked yet') : ''].filter(Boolean).join(' · ');
     const same = (p && p.riddim === t.riddim) || (ts[i + 1] && ts[i + 1].riddim === t.riddim), fl = MX.feel.get(t.id), key = fl && fl.key ? fl.key + (fl.sure < 0.6 ? '?' : '') : mix.keyOk && mix.key ? esc(mix.key) : '';
     return `<li data-i="${i}" class="${same ? 'same' : ''}${keep ? ' keep' : ''}${p && p.riddim !== t.riddim ? ' nr' : ''}"><div>${tr ? `<span class="tr ${tr.cls}">${esc(tr.txt)}</span><br>` : ''}<b><a class="tt-l" href="#brano-${t.id}">${esc(t.title)}</a></b> <span class="m">· ${esc(names(t.artists)) || unkArtist()} · ${t.year || noYear()}</span><br>
       <span class="m">${dot(r.style)} <a href="#riddim-${r.id}">${esc(r.name || '')}</a>${bpm ? ' · ' + Math.round(bpm) + ' BPM' : ''}${key ? ' · ' + key : ''}${nrg(t)}</span>${note ? `${MX.feel.has(t.id) ? '' : '<br>'}<span class="m g-note">${note}</span>` : ''}</div>
