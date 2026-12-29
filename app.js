@@ -2295,12 +2295,16 @@ function playList(tids, start = 0) {
   if (!tids.length) { toast(L('Nessuno di questi brani ha un\'anteprima.', 'None of these tunes has a preview.')); return; }
   const lib = tids.filter(id => LIB.byTune.has(id));
   const from = Math.max(0, start - 50);
-  P.q = tids.slice(from, from + 400);
-  if (lib.length && start === 0) P.q = [...lib, ...tids.filter(id => !LIB.byTune.has(id))].slice(0, 400);
+  P.q = Object.assign(tids.slice(from, from + 400), { off: from, all: tids.length });
+  if (lib.length && start === 0) P.q = Object.assign([...lib, ...tids.filter(id => !LIB.byTune.has(id))].slice(0, 400), { all: tids.length });
   playAt(start - from);
 }
 function renderQueue() {
+  // a che punto siamo: le liste lunghe si caricano a pezzi, ma il conto è sull'elenco intero
+  const all = P.q.all || P.q.length;
+  $('#p-n').textContent = all > 1 && P.pos >= 0 ? `${(P.q.off || 0) + P.pos + 1} ${L('di', 'of')} ${all}` : '';
   const ql = $('#p-queue');
+  ql.start = (P.q.off || 0) + 1;
   ql.innerHTML = P.q.map((id, i) => { const t = D.tById.get(id); return t ? `<li><button type="button" data-qi="${i}" class="${i === P.pos ? 'cur' : ''}"${i === P.pos ? ' aria-current="true"' : ''}>${esc(t.title)} — ${esc(names(t.artists))}</button></li>` : ''; }).join('');
   const cur = ql.querySelector('.cur');
   if (cur && !ql.hidden) cur.scrollIntoView({ block: 'nearest' });
@@ -2884,7 +2888,7 @@ function bind() {
       const ids = row ? $$('tr[data-t]', row).map(tr => +tr.dataset.t) : [tid];
       const q = ids.filter(id => id === tid || playable(id)); // i brani senza anteprima non entrano nella coda
       const start = Math.max(0, q.indexOf(tid)), from = Math.max(0, start - 50);
-      P.q = q.slice(from, from + 400); P.miss = 0; playAt(start - from);
+      P.q = Object.assign(q.slice(from, from + 400), { off: from, all: q.length }); P.miss = 0; playAt(start - from);
     } else if (el.dataset.add) {
       const added = toggleInSet(+el.dataset.add);
       el.classList.toggle('on', added); el.textContent = added ? '✓' : '+';
