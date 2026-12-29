@@ -1735,7 +1735,8 @@ function levelInit(e) { // va chiamata dentro un tocco o un clic su un comando d
     for (const d of DK) {
       d.node = new AudioWorkletNode(ctx, 'riddimario-level', { numberOfInputs: 1, outputChannelCount: [2], channelCount: 2, channelCountMode: 'explicit' });
       d.node.port.onmessage = e => {
-        const { id, level, sec, pre } = e.data;
+        const { id, level, sec, pre, live, late } = e.data;
+        if (live) { d.late = late; if (H && H.d === d && H.t.id === live) land(); return; }
         if (!Number.isFinite(level)) return;
         if (pre) { if (d.pre && d.id === id) { d.level = level; d.sec = sec; if (sec >= (LV.mem[id] ? 1 : 6)) rewind(d); } return; }
         if (sec < 12) return;
@@ -1760,6 +1761,53 @@ function levelOf(t, d) {
   else if (d && d.id === t.id && d.level !== null && d.sec >= 1) { m.guess = d.level; m.trust = Math.min(40, 1.2 * d.sec * d.sec); }
   return m;
 }
+/* Passaggio senza buchi. Avviare un lettore richiede tempo (su iPhone fino a mezzo secondo): perciò il brano dopo parte, muto, poco prima che finisca
+   quello che suona, e il motore audio lo fa entrare all'istante giusto con una breve sovrapposizione. Se qualcosa non torna, si cambia come prima. */
+const LEAD = 1.4, MIX = 0.35; // secondi: anticipo della partenza, sovrapposizione
+let H = null; // passaggio in corso: { d, t, pos }
+function nextUp() { for (let i = P.pos + 1; i < P.q.length && i < P.pos + 12; i++) { const t = D.tById.get(P.q[i]); if (t && canPlay(t) !== 0) return i; } return -1; }
+function handSoon() {
+  clearTimeout(handSoon.h);
+  const n = dur();
+  if (H || !n || audio.paused || !LV.on || LV.ctx.state !== 'running') return;
+  const left = n - audio.currentTime + (DK[cur].late || 0) - LEAD;
+  if (left < 1) handSoon.h = setTimeout(hand, Math.max(0, left * 1000));
+}
+function hand() {
+  const pos = nextUp(), t = pos < 0 ? null : D.tById.get(P.q[pos]), d = idle();
+  if (H || !t || P.fill || P.seeking || audio.paused || audio.ended || LV.ctx.state !== 'running') return;
+  if (d.id !== t.id || !d.node || LIB.byTune.has(t.id) || d.el.error || d.el.seeking || ahead(d.el) < 8) return; // non è pronto: si cambia come prima
+  const left = dur() - audio.currentTime + (DK[cur].late || 0), now = LV.ctx.currentTime;
+  if (left < MIX + 0.2) return;
+  if (d.pre || d.el.currentTime > 0.05) { rewind(d); if (d.el.seeking) { d.el.addEventListener('seeked', hand, { once: true }); return; } }
+  H = { d, t, pos, msg: levelOf(t, d) };
+  levelTell({ ...H.msg, flush: undefined, at: now + left - MIX, mix: MIX }, d);
+  levelTell({ out: [now + left - MIX, now + left] });
+  d.el.play().catch(() => { if (H && H.d === d) unhand(); });
+}
+// si annulla: pausa, salto o altro brano scelto proprio negli ultimi istanti
+function unhand() {
+  clearTimeout(handSoon.h);
+  if (!H) return;
+  const d = H.d; H = null;
+  levelTell({ ...levelOf(D.tById.get(d.id) || {}, d), flush: undefined, hold: true }, d); rewind(d);
+  levelTell({ out: null });
+}
+// il brano dopo è entrato: da qui è lui quello che suona
+function land() {
+  const { d, t, pos, msg } = H, my = ++P.tok, old = DK[cur];
+  H = null;
+  clearTimeout(cueNext.h); clearTimeout(handSoon.h);
+  if (M.stop) M.stop();
+  old.id = 0; old.tok++; d.tok++;
+  use(1 - cur);
+  P.pos = pos; P.at = 0; P.fill = P.tries = P.miss = P.waits = 0; P.from = d.from[1] || '';
+  LV.msg = msg; cue.want = null;
+  if (P.url) { const u = P.url; P.url = ''; setTimeout(() => URL.revokeObjectURL(u), 3000); }
+  showPlayer(t, 'apple');
+  warm(P.q.slice(pos, pos + 58));
+  playState(); mediaSession(t); measure(t, my); cueSoon();
+}
 function rewind(d) { d.pre = false; d.el.pause(); try { d.el.currentTime = 0; } catch (e) { /* non ancora caricato */ } }
 // prepara un brano sul piatto libero
 async function cue(t) {
@@ -1778,7 +1826,8 @@ async function cue(t) {
   d.el.play().catch(() => { d.pre = false; }); // se il browser non lo lascia partire da solo, resta comunque caricato
 }
 function cueNext() {
-  for (let i = P.pos + 1; i < P.q.length && i < P.pos + 12; i++) { const t = D.tById.get(P.q[i]); if (t && canPlay(t) !== 0) { cue(t); return; } }
+  const i = nextUp();
+  if (i > 0) cue(D.tById.get(P.q[i]));
 }
 // secondi già scaricati davanti al punto d'ascolto; Infinity se il resto del brano è tutto arrivato
 function ahead(el) {
@@ -2100,6 +2149,7 @@ async function playAt(pos, dir = 1) {
   if (pos < 0 || pos >= P.q.length) return;
   const t = D.tById.get(P.q[pos]);
   if (!t) { if (pos + dir >= 0 && pos + dir < P.q.length) playAt(pos + dir, dir); return; }
+  unhand();
   const my = ++P.tok;
   clearTimeout(cueNext.h); // il brano dopo si prepara solo quando questo suona: prima gli toglierebbe banda
   P.pos = pos; P.at = 0; P.fill = 0; P.tries = 0;
@@ -2113,6 +2163,7 @@ async function playAt(pos, dir = 1) {
     if (d.pre || d.el.currentTime > 0.05) rewind(d);
     use(1 - cur);
   } else { if (d.pre) { d.tok++; d.id = 0; rewind(d); } DK[cur].id = 0; }
+  DK[cur].late = 0;
   levelTell({ ...LV.msg, hold: true }); // muto fino a «play»: nulla del pre-ascolto deve sfuggire
   cue.want = null;
   if (M.stop) M.stop();
@@ -2181,12 +2232,17 @@ function deckEvents(d) {
   on('play', () => { playState(); if (LV.on && LV.ctx.state !== 'running') LV.ctx.resume().catch(() => {}); levelTell({ hold: false }); });
   on('playing', () => { lockState(); cueSoon(); });
   on('waiting', () => { if (P.src === 'apple' && !P.fill && !audio.error && audio.currentTime > 0.05 && !audio.ended && !audio.seeking && !document.hidden) refill(); });
-  on('pause', () => { playState(); if (!audio.ended) levelTell({ hold: true }); });
-  on('seeking', () => { if (audio.currentTime > 0.05 || !audio.paused) levelTell({ flush: true }); });
-  on('ended', () => { if (M.stop) M.stop(); if (P.pos < P.q.length - 1) playAt(P.pos + 1); });
+  on('pause', () => { playState(); if (!audio.ended && !(H && dur() - audio.currentTime < 0.1)) { unhand(); levelTell({ hold: true }); } });
+  on('seeking', () => { unhand(); if (audio.currentTime > 0.05 || !audio.paused) levelTell({ flush: true }); });
+  on('ended', () => {
+    if (M.stop) M.stop();
+    const next = () => { if (P.pos < P.q.length - 1) playAt(P.pos + 1); };
+    if (!H) next(); else { const h = H; setTimeout(() => { if (H === h) next(); }, 1500); } // il passaggio è già avviato: se non arriva in fondo, si cambia come prima
+  });
   on('loadstart', () => { $('#p-seek').value = '0'; });
   on('timeupdate', () => {
     if (audio.currentTime > 0) P.at = audio.currentTime;
+    handSoon();
     const n = dur();
     if (!n || P.seeking) return;
     $('#p-seek').value = String(Math.round(audio.currentTime / n * 1000));
@@ -3063,13 +3119,13 @@ function bind() {
   });
 
   // lettore
-  $('#p-play').addEventListener('click', () => { if (P.fill && P.fill === P.tok) { P.fill = 0; playState(); } else if (audio.error) { P.wait = P.tok; again(P.tok); } else if (audio.paused) { if (audio.getAttribute('src')) audio.play().catch(() => {}); else playAt(P.pos); } else audio.pause(); });
+  $('#p-play').addEventListener('click', () => { if (H && audio.ended) land(); if (P.fill && P.fill === P.tok) { P.fill = 0; playState(); } else if (audio.error) { P.wait = P.tok; again(P.tok); } else if (audio.paused) { if (audio.getAttribute('src')) audio.play().catch(() => {}); else playAt(P.pos); } else audio.pause(); });
   $('#p-next').addEventListener('click', () => { if (P.pos < P.q.length - 1) playAt(P.pos + 1); else toast(L('È l\'ultimo brano della coda.', 'This is the last tune in the queue.'), 1800); });
   // «precedente» dopo i primi secondi riparte dall'inizio del brano, come nei lettori musicali
   $('#p-prev').addEventListener('click', () => { if (audio.currentTime > 3 || P.pos <= 0) audio.currentTime = 0; else playAt(P.pos - 1, -1); });
   $('#p-q').addEventListener('click', () => { const q = $('#p-queue'); q.hidden = !q.hidden; $('#p-q').setAttribute('aria-expanded', String(!q.hidden)); if (!q.hidden) renderQueue(); });
   $('#player').addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#p-queue').hidden) { e.preventDefault(); $('#p-queue').hidden = true; $('#p-q').setAttribute('aria-expanded', 'false'); $('#p-q').focus(); } });
-  $('#p-x').addEventListener('click', () => { P.tok++; clearTimeout(cueNext.h); cue.want = null; for (const d of DK) { d.tok++; d.id = 0; d.pre = false; } idle().el.pause(); audio.pause(); audio.removeAttribute('src'); audio.load(); $('#player').hidden = true; document.body.classList.remove('has-player', 'playing'); $('#p-queue').hidden = true; $('#p-q').setAttribute('aria-expanded', 'false'); });
+  $('#p-x').addEventListener('click', () => { unhand(); P.tok++; clearTimeout(cueNext.h); cue.want = null; for (const d of DK) { d.tok++; d.id = 0; d.pre = false; } idle().el.pause(); audio.pause(); audio.removeAttribute('src'); audio.load(); $('#player').hidden = true; document.body.classList.remove('has-player', 'playing'); $('#p-queue').hidden = true; $('#p-q').setAttribute('aria-expanded', 'false'); });
   for (const ev of ['touchend', 'click', 'keydown']) addEventListener(ev, levelInit, { capture: true, passive: true });
   addEventListener('pointerdown', e => { const b = e.target.closest && e.target.closest('[data-play],[data-gp],[data-sp]'); if (b) warm([b.dataset.play ? +b.dataset.play : b.dataset.gp ? G.out[+b.dataset.gp] : curSet().items[+b.dataset.sp]]); }, { capture: true, passive: true });
   for (const d of DK) deckEvents(d);
