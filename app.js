@@ -1706,9 +1706,10 @@ function renderLibrary() {
 const P = { q: [], pos: -1, url: '', tok: 0 };
 /* Due «piatti», come un DJ: mentre uno suona, l'altro carica il brano dopo, ne ascolta l'inizio in silenzio per misurarne il volume e torna a capo.
    Così il passaggio è immediato e il livello è giusto dalla prima nota. `audio` è sempre il piatto che si sente. */
-const deck = el => ({ el, node: null, src: null, id: 0, from: null, tok: 0, pre: false, level: null, sec: 0, ok: false, heard: 0 });
-const MIXER = [$('#audio'), $('#audio2')].map(deck), PLAIN = [$('#audio3'), new Audio()].map(deck); // PLAIN: uscita diretta, ne suona uno solo (vedi «direct»)
+const deck = el => ({ el, node: null, src: null, id: 0, from: null, tok: 0, pre: false, level: null, sec: 0, ok: false, heard: 0, even: '', raw: '' });
+const MIXER = [$('#audio'), $('#audio2')].map(deck), PLAIN = [$('#audio3'), $('#audio4')].map(deck); // PLAIN: uscita diretta (vedi «direct»)
 let DK = MIXER, cur = 0, audio = DK[0].el;
+const loaded = () => ![null, SILENT].includes(audio.getAttribute('src'));
 const idle = () => DK[1 - cur], use = k => { cur = k; audio = DK[k].el; };
 /* ---------- volume uniforme (misura e guadagno in lib/level-worklet.js) ----------
    L'audio passa da un nodo che misura quanto suona forte e lo porta allo stesso livello per tutti. Serve anche perché su iPhone una pagina non può
@@ -1725,7 +1726,7 @@ function levelInit(e) { // va chiamata dentro un tocco o un clic su un comando d
   if (LV.off || !Ctx || !window.AudioWorkletNode) return;
   if (!LV.on) session('playback');
   // su iPhone ogni lettore va avviato una volta dentro un tocco, poi si può comandare da solo: un attimo di silenzio su entrambi
-  for (const d of [...MIXER, PLAIN[0]]) if (!d.ok && d.el !== (P.src && audio) && [null, SILENT].includes(d.el.getAttribute('src'))) { d.el.src = SILENT; d.el.play().then(() => { d.ok = true; if (d.el.getAttribute('src') === SILENT) d.el.pause(); }).catch(() => {}); }
+  for (const d of [...MIXER, ...PLAIN]) if (!d.ok && d.el !== (P.src && audio) && [null, SILENT].includes(d.el.getAttribute('src'))) { d.el.src = SILENT; d.el.play().then(() => { d.ok = true; if (d.el.getAttribute('src') === SILENT) d.el.pause(); }).catch(() => {}); }
   if (LV.back && !(e && e.target.closest('#p-out'))) { direct(''); return; } // non si è più collegati ad AirPlay
   if (LV.direct) return;
   const v = document.documentElement.dataset.v, ctx = LV.ctx = LV.ctx || new Ctx();
@@ -1794,7 +1795,7 @@ function carryOn() {
   free();
   if (slept && !P.redo) levelTell({ flush: true, skip: 0.35 }); // al risveglio Safari fa uscire un avanzo di poco prima: si tace finché non è passato
   if (P.redo || audio.error) { P.redo = false; P.wait = P.tok; again(P.tok); }
-  else if (audio.getAttribute('src')) audio.play().catch(() => {}); else playAt(P.pos);
+  else if (loaded()) audio.play().catch(() => {}); else playAt(P.pos);
 }
 function cutCheck() {
   let a = null; try { a = navigator.audioSession; } catch (e) { /* solo Safari */ }
@@ -1803,28 +1804,62 @@ function cutCheck() {
 }
 /* Uscita diretta. AirPlay (HomePod, Apple TV) trasmette il suono del lettore, ma qui il suono viene catturato per uniformare il volume: alla cassa può
    arrivare solo silenzio. Anche in Bluetooth il motore audio di Safari ha difetti noti quando cambia l'uscita. Un lettore già catturato non si può liberare:
-   perciò ce n'è un terzo, mai catturato, che suona da solo. Si perdono volume uniforme e passaggio senza buchi, ma si sente ovunque.
+   perciò ce ne sono altri due, mai catturati, che suonano da soli. Provato su un HomePod (1/1/2027): nessuna uscita del motore audio si sente, solo i lettori
+   semplici, e il volume scritto nel file viene ignorato. Il volume uniforme si ottiene allora correggendo il suono prima (vedi «even»). Resta un breve stacco.
    why: 'air' (AirPlay), 'deaf' (il motore non riceve suono), 'hand' (tasto), '' per tornare al motore audio. */
 LV.direct = ''; LV.air = LV.back = false;
+/* Riceve l'anteprima in memoria, la porta al livello comune (lib/even.js) e restituisce l'indirizzo del suono corretto, o '' se non si può: allora si suona
+   com'è. Non si salva nulla, nemmeno nella memoria del browser; il suono corretto sparisce quando il lettore passa oltre. */
+async function even(t, url) {
+  const ctl = new AbortController();
+  let tm = 0; const alive = () => { clearTimeout(tm); tm = setTimeout(() => ctl.abort(), 6000); }; // rete ferma da sei secondi: si rinuncia
+  try {
+    alive();
+    const res = await fetch(url, { signal: ctl.signal, cache: 'no-store' }), rd = res.ok && res.body.getReader(), parts = [];
+    if (!rd) return '';
+    for (;;) { const x = await rd.read(); if (x.done) break; parts.push(x.value); alive(); }
+    clearTimeout(tm);
+    const Off = window.OfflineAudioContext || window.webkitOfflineAudioContext, a = await new Off(2, 1, 44100).decodeAudioData(await new Blob(parts).arrayBuffer());
+    const l = a.getChannelData(0).slice(), r = (a.numberOfChannels > 1 ? a.getChannelData(1) : l).slice(), id = even.n = (even.n || 0) + 1;
+    if (!even.w) { const v = document.documentElement.dataset.v; even.w = new Worker('lib/even.js' + (v ? '?v=' + v : '')); }
+    const x = await new Promise((ok, no) => {
+      const w = even.w, end = f => y => { clearTimeout(h); w.removeEventListener('message', got); w.removeEventListener('error', bad); f(y); }, good = end(ok), bad = end(no), got = e => { if (e.data.id === id) good(e.data); }, h = setTimeout(bad, 8000);
+      w.addEventListener('message', got); w.addEventListener('error', bad);
+      w.postMessage({ id, l, r, sr: a.sampleRate }, [l.buffer, r.buffer]);
+    });
+    if (Number.isFinite(x.level)) { LV.mem[t.id] = Math.round(x.level * 10) / 10; store.set('lev', LV.mem); }
+    return URL.createObjectURL(new Blob([x.buf], { type: 'audio/wav' }));
+  } catch (e) { return ''; } finally { clearTimeout(tm); }
+}
+// il suono corretto di un piatto: quello di prima si butta via
+function keepEven(d, u = '', raw = '') { if (d.even && d.even !== u) URL.revokeObjectURL(d.even); d.even = u; d.raw = raw; }
 const wireless = d => !!d.el.webkitCurrentPlaybackTargetIsWireless;
 async function direct(why) {
   if (!!why === !!LV.direct) return;
   unhand(); clearTimeout(cueNext.h);
   if (M.stop) M.stop();
-  const old = DK, was = !audio.paused || !!P.fill && P.fill === P.tok, at = audio.ended ? 0 : audio.currentTime || 0, src = audio.getAttribute('src'), my = P.tok;
+  const old = DK, was = !audio.paused || !!P.fill && P.fill === P.tok, at = audio.ended ? 0 : audio.currentTime || 0, now = audio.getAttribute('src'), my = P.tok;
+  let src = now && now === DK[cur].even ? DK[cur].raw : now;
   LV.direct = why; LV.air = LV.back = false;
   $('#p-out').setAttribute('aria-pressed', String(!!why));
   DK = why ? PLAIN : MIXER; use(0); // da qui gli eventi dei lettori di prima non contano più
   const el = audio;
-  for (const d of old) { d.tok++; d.id = 0; d.pre = false; d.el.pause(); d.el.removeAttribute('src'); d.el.load(); }
+  for (const d of old) { d.tok++; d.id = 0; d.pre = false; d.el.pause(); d.el.removeAttribute('src'); d.el.load(); keepEven(d); }
   if (why) { if (LV.ctx) LV.ctx.suspend().catch(() => {}); } else { levelInit(); if (was) free(); }
   if (!src || src === SILENT) { playState(); return; }
   if (was) P.fill = my;
+  if (why && P.src !== 'file' && !document.hidden) { // a schermo spento non si aspetta: un telefono senza suono addormenta la pagina
+    P.bake = my; playState();
+    const raw = src, u = await even(D.tById.get(P.q[P.pos]), raw);
+    if (P.bake === my) P.bake = 0;
+    if (my !== P.tok || el !== audio) { if (u) URL.revokeObjectURL(u); return; }
+    if (u) { keepEven(DK[cur], u, raw); src = u; }
+  }
   const mine = () => my === P.tok && el === audio && el.getAttribute('src') === src;
   levelTell({ ...LV.msg, hold: true }); levelTell({ flush: true });
   if (P.src === 'file') el.removeAttribute('crossorigin'); else el.crossOrigin = 'anonymous';
   el.preload = 'auto'; el.src = src;
-  if (was) el.play().catch(() => {}); // subito, finché vale il tocco
+  if (was && P.fill === my) el.play().catch(() => {});
   if (at > 0.3) {
     if (!el.readyState) await new Promise(ok => { el.addEventListener('loadedmetadata', ok, { once: true }); setTimeout(ok, 6000); });
     if (mine() && el.readyState) el.currentTime = at;
@@ -1833,10 +1868,10 @@ async function direct(why) {
   if (mine()) { playState(); cueSoon(); }
 }
 const OUT = {
-  air: () => L('Suono su AirPlay: qui il volume non è uniformato e tra un brano e l\'altro c\'è un breve stacco.', 'Playing over AirPlay: here the volume is not evened out and there is a short gap between tunes.'),
+  air: () => L('Suono su AirPlay: il volume resta uniforme, tra un brano e l\'altro c\'è un breve stacco.', 'Playing over AirPlay: the volume stays even, with a short gap between tunes.'),
   deaf: () => L('Il suono non passava: sono passato all\'uscita diretta. Se ancora non senti, controlla il volume della cassa.', 'No sound was getting through: I switched to direct output. If you still hear nothing, check the volume of the speaker.'),
-  hand: () => L('Uscita diretta per casse e auto: volume non uniformato e un breve stacco tra i brani. Tocca di nuovo per tornare come prima.', 'Direct output for speakers and cars: volume is not evened out and there is a short gap between tunes. Tap again to go back.'),
-  '': () => L('Volume uniforme e passaggi senza stacco di nuovo attivi.', 'Even volume and gapless playback are back on.')
+  hand: () => L('Uscita diretta per casse e auto: volume uniforme, breve stacco tra i brani. Tocca di nuovo per tornare come prima.', 'Direct output for speakers and cars: even volume, short gap between tunes. Tap again to go back.'),
+  '': () => L('Passaggi senza stacco di nuovo attivi.', 'Gapless playback is back on.')
 };
 const goDirect = why => { direct(why); toast(OUT[why](), 5000); };
 /* Il brano va avanti ma al motore audio non arriva suono: dopo due secondi si prova a risvegliarlo, dopo quattro si passa all'uscita diretta. */
@@ -1915,12 +1950,20 @@ function rewind(d) { d.pre = false; d.el.pause(); try { d.el.currentTime = 0; } 
 async function cue(t) {
   const d = idle();
   cue.want = t;
-  if (LV.direct || !t || d.id === t.id || LIB.byTune.has(t.id) || canPlay(t) === 0) return;
+  if (!t || d.id === t.id || LIB.byTune.has(t.id) || canPlay(t) === 0) return;
   const my = ++d.tok;
   if (d.pre) rewind(d);
   d.id = 0; d.level = null; d.sec = 0;
   const x = await previewUrl(t);
   if (my !== d.tok || d.el === audio || !x) return;
+  if (LV.direct) {
+    const u = await even(t, x[0]);
+    if (my !== d.tok || d.el === audio) { if (u) URL.revokeObjectURL(u); return; }
+    if (!u) return;
+    keepEven(d, u, x[0]);
+    d.id = t.id; d.from = x; d.el.removeAttribute('crossorigin'); d.el.preload = 'auto'; d.el.src = u; d.el.load();
+    return;
+  }
   d.id = t.id; d.from = x; d.el.crossOrigin = 'anonymous'; d.el.preload = 'auto'; d.el.src = x[0];
   if (!d.node) { d.el.load(); return; }
   d.pre = true;
@@ -1996,13 +2039,14 @@ function again(tok) {
   if (tok !== P.tok || P.wait !== tok) return;
   if (navigator.onLine === false) { setTimeout(again, 15000, tok); return; }
   P.wait = 0; S.netBlocked = 0;
-  if (P.at > 0 && audio.getAttribute('src')) { P.tries = 0; showPlayer(D.tById.get(P.q[P.pos]), 'load'); rescue(); } else playAt(P.pos);
+  if (P.at > 0 && loaded()) { P.tries = 0; showPlayer(D.tById.get(P.q[P.pos]), 'load'); rescue(); } else playAt(P.pos);
 }
 function watch() {
   deaf();
-  const live = (P.src === 'apple' || P.src === 'load') && !audio.ended && (!audio.paused || P.fill && P.fill === P.tok), sig = P.tok + ' ' + audio.currentTime + ' ' + ahead(audio);
+  const live = (P.src === 'apple' || P.src === 'load') && !(P.bake && P.bake === P.tok) && !audio.ended && (!audio.paused || P.fill && P.fill === P.tok), sig = P.tok + ' ' + audio.currentTime + ' ' + ahead(audio);
   if (!live || sig !== P.sig || navigator.onLine === false) { P.sig = sig; P.still = Date.now(); return; }
-  if (Date.now() - P.still < 6000) return;
+  // Safari dice «zero dati» finché l'anteprima non è arrivata tutta: con poca rete non è una linea caduta, e ricominciare da capo la farebbe non arrivare mai
+  if (Date.now() - P.still < (audio.networkState === 2 && audio.readyState < 2 ? 15000 : 6000)) return;
   P.still = Date.now();
   if (document.hidden && !P.fill && ahead(audio) > 2) { halt(); return; } // fermo con i dati già arrivati: non è la rete, è un'altra app
   if ((P.tries || 0) < 3) rescue(); else giveUp();
@@ -2309,6 +2353,15 @@ async function playAt(pos, dir = 1) {
   }
   P.miss = P.waits = 0;
   const apple = label === 'apple';
+  if (apple && LV.direct && !hot && !document.hidden) { // uscita diretta: prima si porta al livello giusto
+    P.fill = P.bake = my; audio.removeAttribute('src'); audio.load();
+    showPlayer(t, 'load'); playState();
+    const raw = src, u = await even(t, raw);
+    if (P.bake === my) P.bake = 0;
+    if (my !== P.tok || P.fill !== my) { if (u) URL.revokeObjectURL(u); return; } // altro brano, oppure pausa: il prossimo «play» riparte da qui
+    P.fill = 0;
+    if (u) { keepEven(DK[cur], u, raw); src = u; }
+  }
   const load = () => { if (apple) audio.crossOrigin = 'anonymous'; else audio.removeAttribute('crossorigin'); audio.preload = 'auto'; audio.src = src; };
   if (!hot) load();
   let blocked = false;
@@ -3239,7 +3292,7 @@ function bind() {
   $('#p-prev').addEventListener('click', () => { if (audio.currentTime > 3 || P.pos <= 0) audio.currentTime = 0; else playAt(P.pos - 1, -1); });
   $('#p-q').addEventListener('click', () => { const q = $('#p-queue'); q.hidden = !q.hidden; $('#p-q').setAttribute('aria-expanded', String(!q.hidden)); if (!q.hidden) renderQueue(); });
   $('#player').addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#p-queue').hidden) { e.preventDefault(); $('#p-queue').hidden = true; $('#p-q').setAttribute('aria-expanded', 'false'); $('#p-q').focus(); } });
-  $('#p-x').addEventListener('click', () => { unhand(); P.tok++; clearTimeout(cueNext.h); cue.want = null; for (const d of DK) { d.tok++; d.id = 0; d.pre = false; } idle().el.pause(); audio.pause(); P.src = ''; P.fill = P.wait = 0; P.halt = P.redo = false; sleep(); audio.removeAttribute('src'); audio.load(); $('#player').hidden = true; document.body.classList.remove('has-player', 'playing'); $('#p-queue').hidden = true; $('#p-q').setAttribute('aria-expanded', 'false'); });
+  $('#p-x').addEventListener('click', () => { unhand(); P.tok++; clearTimeout(cueNext.h); cue.want = null; for (const d of DK) { d.tok++; d.id = 0; d.pre = false; } drop(idle()); audio.pause(); P.src = ''; P.fill = P.wait = 0; P.halt = P.redo = false; sleep(); audio.removeAttribute('src'); audio.load(); for (const d of DK) keepEven(d); $('#player').hidden = true; document.body.classList.remove('has-player', 'playing'); $('#p-queue').hidden = true; $('#p-q').setAttribute('aria-expanded', 'false'); });
   for (const ev of ['touchend', 'click', 'keydown']) addEventListener(ev, levelInit, { capture: true, passive: true });
   addEventListener('pointerdown', e => { const b = e.target.closest && e.target.closest('[data-play],[data-gp],[data-sp]'); if (b) warm([b.dataset.play ? +b.dataset.play : b.dataset.gp ? G.out[+b.dataset.gp] : curSet().items[+b.dataset.sp]]); }, { capture: true, passive: true });
   for (const d of [...MIXER, ...PLAIN]) deckEvents(d);
