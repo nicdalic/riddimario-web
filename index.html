@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="it" data-v="53ba426f26">
+<html lang="it" data-v="ff03fc7b33">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -26,7 +26,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Anton&family=Archivo:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="app.css?v=53ba426f26">
+<link rel="stylesheet" href="app.css?v=ff03fc7b33">
 </head>
 <body>
 <a class="skip" href="#main" data-en="Skip to content">Vai al contenuto</a>
@@ -351,12 +351,14 @@
     <input id="p-seek" type="range" min="0" max="1000" value="0" aria-label="Posizione" data-en-aria-label="Position">
   </div>
   <a id="p-store" target="_blank" rel="noopener" aria-label="Ascolta o compra su Apple Music" data-en-aria-label="Listen or buy on Apple Music" hidden>Apple<br>Music</a>
+  <button type="button" id="p-out" aria-pressed="false" aria-label="Cassa o auto: uscita diretta" data-en-aria-label="Speaker or car: direct output" hidden><span data-en="Speaker">Cassa</span><span data-en="Car">Auto</span></button>
   <button type="button" id="p-q" aria-expanded="false" aria-controls="p-queue"><b id="p-n"></b><span data-en="Queue">Coda</span></button>
   <button type="button" id="p-x" aria-label="Chiudi il lettore" data-en-aria-label="Close the player">×</button>
   <ol id="p-queue" class="pqueue" aria-label="Coda dei brani" data-en-aria-label="Tune queue" hidden></ol>
 </div>
 <audio id="audio" preload="none"></audio>
 <audio id="audio2" preload="none"></audio>
+<audio id="audio3" preload="none"></audio>
 <div id="toast" class="toast" role="status" hidden></div>
 <dialog id="dlg" aria-labelledby="dlg-msg"><form method="dialog" id="dlg-form"><p id="dlg-msg"></p><input id="dlg-in" type="text" aria-labelledby="dlg-msg"><menu><button value="cancel" class="ghost" data-en="Cancel">Annulla</button><button value="ok" id="dlg-ok">OK</button></menu></form></dialog>
 <dialog id="fix" aria-labelledby="fix-t">
@@ -367,9 +369,9 @@
   <form method="dialog"><menu><button type="button" id="fix-back" class="ghost" hidden data-en="Put it back">Rimetti com'era</button><button value="cancel" class="ghost" data-en="Close">Chiudi</button></menu></form>
 </dialog>
 
-<script src="lib/id3.js?v=53ba426f26"></script>
-<script src="lib/analyze.js?v=53ba426f26"></script>
-<script src="lib/selecta.js?v=53ba426f26"></script>
-<script src="app.js?v=53ba426f26"></script>
+<script src="lib/id3.js?v=ff03fc7b33"></script>
+<script src="lib/analyze.js?v=ff03fc7b33"></script>
+<script src="lib/selecta.js?v=ff03fc7b33"></script>
+<script src="app.js?v=ff03fc7b33"></script>
 </body>
 </html>

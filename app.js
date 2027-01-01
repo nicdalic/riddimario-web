@@ -1706,8 +1706,9 @@ function renderLibrary() {
 const P = { q: [], pos: -1, url: '', tok: 0 };
 /* Due «piatti», come un DJ: mentre uno suona, l'altro carica il brano dopo, ne ascolta l'inizio in silenzio per misurarne il volume e torna a capo.
    Così il passaggio è immediato e il livello è giusto dalla prima nota. `audio` è sempre il piatto che si sente. */
-const DK = [$('#audio'), $('#audio2')].map(el => ({ el, node: null, src: null, id: 0, from: null, tok: 0, pre: false, level: null, sec: 0, ok: false }));
-let cur = 0, audio = DK[0].el;
+const deck = el => ({ el, node: null, src: null, id: 0, from: null, tok: 0, pre: false, level: null, sec: 0, ok: false, heard: 0 });
+const MIXER = [$('#audio'), $('#audio2')].map(deck), PLAIN = [$('#audio3'), new Audio()].map(deck); // PLAIN: uscita diretta, ne suona uno solo (vedi «direct»)
+let DK = MIXER, cur = 0, audio = DK[0].el;
 const idle = () => DK[1 - cur], use = k => { cur = k; audio = DK[k].el; };
 /* ---------- volume uniforme (misura e guadagno in lib/level-worklet.js) ----------
    L'audio passa da un nodo che misura quanto suona forte e lo porta allo stesso livello per tutti. Serve anche perché su iPhone una pagina non può
@@ -1724,7 +1725,9 @@ function levelInit(e) { // va chiamata dentro un tocco o un clic su un comando d
   if (LV.off || !Ctx || !window.AudioWorkletNode) return;
   try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { /* solo Safari */ }
   // su iPhone ogni lettore va avviato una volta dentro un tocco, poi si può comandare da solo: un attimo di silenzio su entrambi
-  for (const d of DK) if (!d.ok && [null, SILENT].includes(d.el.getAttribute('src'))) { d.el.src = SILENT; d.el.play().then(() => { d.ok = true; if (d.el.getAttribute('src') === SILENT) d.el.pause(); }).catch(() => {}); }
+  for (const d of [...MIXER, PLAIN[0]]) if (!d.ok && d.el !== (P.src && audio) && [null, SILENT].includes(d.el.getAttribute('src'))) { d.el.src = SILENT; d.el.play().then(() => { d.ok = true; if (d.el.getAttribute('src') === SILENT) d.el.pause(); }).catch(() => {}); }
+  if (LV.back && !(e && e.target.closest('#p-out'))) { direct(''); return; } // non si è più collegati ad AirPlay
+  if (LV.direct) return;
   const v = document.documentElement.dataset.v, ctx = LV.ctx = LV.ctx || new Ctx();
   if (ctx.state !== 'running') ctx.resume().catch(() => {});
   if (LV.on || LV.busy) return;
@@ -1732,10 +1735,11 @@ function levelInit(e) { // va chiamata dentro un tocco o un clic su un comando d
   // Un dito che scorre la pagina partendo da un tasto non vale come tocco: il motore resta fermo. Si aspetta che parta davvero, al tocco buono.
   const running = new Promise(ok => { const f = () => { if (ctx.state === 'running') { ctx.removeEventListener('statechange', f); ok(); } }; ctx.addEventListener('statechange', f); f(); });
   Promise.all([running, ctx.audioWorklet.addModule('lib/level-worklet.js' + (v ? '?v=' + v : ''))]).then(() => {
-    for (const d of DK) {
+    for (const d of MIXER) {
       d.node = new AudioWorkletNode(ctx, 'riddimario-level', { numberOfInputs: 1, outputChannelCount: [2], channelCount: 2, channelCountMode: 'explicit' });
       d.node.port.onmessage = e => {
-        const { id, level, sec, pre, live, late } = e.data;
+        const { id, level, sec, pre, live, late, beat } = e.data;
+        if (beat !== undefined) { if (beat > 0.0005) d.heard = Date.now(); return; }
         if (live) { d.late = late; if (H && H.d === d && H.t.id === live) land(); return; }
         if (!Number.isFinite(level)) return;
         if (pre) { if (d.pre && d.id === id) { d.level = level; d.sec = sec; if (sec >= (LV.mem[id] ? 1 : 6)) rewind(d); } return; }
@@ -1747,10 +1751,62 @@ function levelInit(e) { // va chiamata dentro un tocco o un clic su un comando d
       d.src = ctx.createMediaElementSource(d.el); d.src.connect(d.node); d.node.connect(ctx.destination);
     }
     LV.on = true;
+    if (LV.direct) { ctx.suspend().catch(() => {}); return; }
     if (LV.msg) levelTell(LV.msg);
     if (audio.paused) levelTell({ hold: true });
     if (cue.want) cue(cue.want);
   }).catch(() => { LV.busy = false; LV.off = true; });
+}
+/* Uscita diretta. AirPlay (HomePod, Apple TV) trasmette il suono del lettore, ma qui il suono viene catturato per uniformare il volume: alla cassa può
+   arrivare solo silenzio. Anche in Bluetooth il motore audio di Safari ha difetti noti quando cambia l'uscita. Un lettore già catturato non si può liberare:
+   perciò ce n'è un terzo, mai catturato, che suona da solo. Si perdono volume uniforme e passaggio senza buchi, ma si sente ovunque.
+   why: 'air' (AirPlay), 'deaf' (il motore non riceve suono), 'hand' (tasto), '' per tornare al motore audio. */
+LV.direct = ''; LV.air = LV.back = false;
+const wireless = d => !!d.el.webkitCurrentPlaybackTargetIsWireless;
+async function direct(why) {
+  if (!!why === !!LV.direct) return;
+  unhand(); clearTimeout(cueNext.h);
+  if (M.stop) M.stop();
+  const old = DK, was = !audio.paused || !!P.fill && P.fill === P.tok, at = audio.ended ? 0 : audio.currentTime || 0, src = audio.getAttribute('src'), my = P.tok;
+  LV.direct = why; LV.air = LV.back = false;
+  $('#p-out').setAttribute('aria-pressed', String(!!why));
+  DK = why ? PLAIN : MIXER; use(0); // da qui gli eventi dei lettori di prima non contano più
+  const el = audio;
+  for (const d of old) { d.tok++; d.id = 0; d.pre = false; d.el.pause(); d.el.removeAttribute('src'); d.el.load(); }
+  if (why) { if (LV.ctx) LV.ctx.suspend().catch(() => {}); } else levelInit();
+  if (!src || src === SILENT) { playState(); return; }
+  if (was) P.fill = my;
+  const mine = () => my === P.tok && el === audio && el.getAttribute('src') === src;
+  levelTell({ ...LV.msg, hold: true }); levelTell({ flush: true });
+  if (P.src === 'file') el.removeAttribute('crossorigin'); else el.crossOrigin = 'anonymous';
+  el.preload = 'auto'; el.src = src;
+  if (was) el.play().catch(() => {}); // subito, finché vale il tocco
+  if (at > 0.3) {
+    if (!el.readyState) await new Promise(ok => { el.addEventListener('loadedmetadata', ok, { once: true }); setTimeout(ok, 6000); });
+    if (mine() && el.readyState) el.currentTime = at;
+  }
+  if (mine() && P.fill === my) { P.fill = 0; if (el.paused && !el.error) el.play().catch(() => {}); }
+  if (mine()) { playState(); cueSoon(); }
+}
+const OUT = {
+  air: () => L('Suono su AirPlay: qui il volume non è uniformato e tra un brano e l\'altro c\'è un breve stacco.', 'Playing over AirPlay: here the volume is not evened out and there is a short gap between tunes.'),
+  deaf: () => L('Il suono non passava: sono passato all\'uscita diretta. Se ancora non senti, controlla il volume della cassa.', 'No sound was getting through: I switched to direct output. If you still hear nothing, check the volume of the speaker.'),
+  hand: () => L('Uscita diretta per casse e auto: volume non uniformato e un breve stacco tra i brani. Tocca di nuovo per tornare come prima.', 'Direct output for speakers and cars: volume is not evened out and there is a short gap between tunes. Tap again to go back.'),
+  '': () => L('Volume uniforme e passaggi senza stacco di nuovo attivi.', 'Even volume and gapless playback are back on.')
+};
+const goDirect = why => { direct(why); toast(OUT[why](), 5000); };
+/* Il brano va avanti ma al motore audio non arriva suono: dopo due secondi si prova a risvegliarlo, dopo quattro si passa all'uscita diretta. */
+function deaf() {
+  const d = DK[cur], t = audio.currentTime, live = LV.on && !LV.direct && !audio.paused && !audio.ended && !audio.seeking && !H && !P.fill && P.src !== 'find';
+  if (!live || deaf.d !== d || deaf.tok !== P.tok || t <= deaf.t || Date.now() - d.heard < 1500) deaf.n = 0; else deaf.n++;
+  deaf.d = d; deaf.t = t; deaf.tok = P.tok;
+  if (deaf.n === 2) LV.ctx.resume().catch(() => {});
+  if (deaf.n >= 4) { deaf.n = 0; goDirect('deaf'); }
+}
+function airplay(d) {
+  const w = wireless(d);
+  if (d.el !== audio) return;
+  if (!LV.direct) { if (w) goDirect('air'); } else if (w) { LV.air = true; LV.back = false; } else if (LV.air && LV.direct === 'air') LV.back = true;
 }
 const levelTell = (m, d = DK[cur]) => { if (d.node) d.node.port.postMessage(m); };
 // livello di partenza: già misurato, misurato in silenzio poco fa, oppure quello tipico degli anni (i master recenti sono molto più forti)
@@ -1769,7 +1825,7 @@ function nextUp() { for (let i = P.pos + 1; i < P.q.length && i < P.pos + 12; i+
 function handSoon() {
   clearTimeout(handSoon.h);
   const n = dur();
-  if (H || !n || audio.paused || !LV.on || LV.ctx.state !== 'running') return;
+  if (H || !n || audio.paused || !LV.on || LV.direct || LV.ctx.state !== 'running') return;
   const left = n - audio.currentTime + (DK[cur].late || 0) - LEAD;
   if (left < 1) handSoon.h = setTimeout(hand, Math.max(0, left * 1000));
 }
@@ -1813,7 +1869,7 @@ function rewind(d) { d.pre = false; d.el.pause(); try { d.el.currentTime = 0; } 
 async function cue(t) {
   const d = idle();
   cue.want = t;
-  if (!t || d.id === t.id || LIB.byTune.has(t.id) || canPlay(t) === 0) return;
+  if (LV.direct || !t || d.id === t.id || LIB.byTune.has(t.id) || canPlay(t) === 0) return;
   const my = ++d.tok;
   if (d.pre) rewind(d);
   d.id = 0; d.level = null; d.sec = 0;
@@ -1897,6 +1953,7 @@ function again(tok) {
   if (P.at > 0 && audio.getAttribute('src')) { P.tries = 0; showPlayer(D.tById.get(P.q[P.pos]), 'load'); rescue(); } else playAt(P.pos);
 }
 function watch() {
+  deaf();
   const live = (P.src === 'apple' || P.src === 'load') && !audio.ended && (!audio.paused || P.fill && P.fill === P.tok), sig = P.tok + ' ' + audio.currentTime + ' ' + ahead(audio);
   if (!live || sig !== P.sig || navigator.onLine === false) { P.sig = sig; P.still = Date.now(); return; }
   if (Date.now() - P.still < 6000) return;
@@ -2060,9 +2117,9 @@ function measure(t, my) {
   const cap = audio.captureStream || audio.mozCaptureStream;
   if (!cap || !window.analyzeAudio || t.bpm && t.key || (U.an[t.id] || [])[4] === 2 || LIB.byTune.has(t.id)) return;
   try {
-    M.ctx = LV.on ? LV.ctx : M.ctx || new (window.AudioContext || window.webkitAudioContext)();
+    M.ctx = DK[cur].src ? LV.ctx : M.ctx || new (window.AudioContext || window.webkitAudioContext)();
     if (M.ctx.state === 'suspended') M.ctx.resume().catch(() => {});
-    const own = !LV.on, src = own ? M.ctx.createMediaStreamSource(cap.call(audio)) : DK[cur].src, node = M.ctx.createScriptProcessor(8192, 1, 1), sr = M.ctx.sampleRate;
+    const own = !DK[cur].src, src = own ? M.ctx.createMediaStreamSource(cap.call(audio)) : DK[cur].src, node = M.ctx.createScriptProcessor(8192, 1, 1), sr = M.ctx.sampleRate;
     const parts = [];
     let n = 0, on = true;
     const stop = () => {
@@ -2212,7 +2269,7 @@ async function playAt(pos, dir = 1) {
   const go = async () => {
     blocked = false;
     if (audio.seeking) await new Promise(ok => { audio.addEventListener('seeked', ok, { once: true }); setTimeout(ok, 400); }); // tornato a capo dal pre-ascolto: prima si finisce di riavvolgere
-    if (apple && my === P.tok && LV.ctx && !LV.off) { P.fill = my; if (ahead(audio) < 8) showPlayer(t, 'load'); playState(); await fill(audio, alive); if (!alive()) return; P.fill = 0; if (audio.error) return; }
+    if (apple && my === P.tok && LV.ctx && !LV.off && !LV.direct) { P.fill = my; if (ahead(audio) < 8) showPlayer(t, 'load'); playState(); await fill(audio, alive); if (!alive()) return; P.fill = 0; if (audio.error) return; }
     if (my !== P.tok) return;
     if (hot) levelTell(LV.msg); // da qui si sente
     try { await audio.play(); } catch (e) { blocked = e && e.name === 'NotAllowedError'; }
@@ -2229,8 +2286,9 @@ const dur = () => Number.isFinite(audio.duration) && audio.duration > 0 ? audio.
 // gli eventi di un piatto contano solo quando è quello che si sente
 function deckEvents(d) {
   const on = (ev, f) => d.el.addEventListener(ev, () => { if (d.el === audio && d.el.getAttribute('src') !== SILENT) f(); });
-  on('play', () => { playState(); if (LV.on && LV.ctx.state !== 'running') LV.ctx.resume().catch(() => {}); levelTell({ hold: false }); });
-  on('playing', () => { lockState(); cueSoon(); });
+  on('play', () => { playState(); if (LV.on && !LV.direct && LV.ctx.state !== 'running') LV.ctx.resume().catch(() => {}); levelTell({ hold: false }); });
+  d.el.addEventListener('webkitcurrentplaybacktargetiswirelesschanged', () => airplay(d));
+  on('playing', () => { airplay(d); lockState(); cueSoon(); });
   on('waiting', () => { if (P.src === 'apple' && !P.fill && !audio.error && audio.currentTime > 0.05 && !audio.ended && !audio.seeking && !document.hidden) refill(); });
   on('pause', () => { playState(); if (!audio.ended && !(H && dur() - audio.currentTime < 0.1)) { unhand(); levelTell({ hold: true }); } });
   on('seeking', () => { unhand(); if (audio.currentTime > 0.05 || !audio.paused) levelTell({ flush: true }); });
@@ -3132,7 +3190,9 @@ function bind() {
   $('#p-x').addEventListener('click', () => { unhand(); P.tok++; clearTimeout(cueNext.h); cue.want = null; for (const d of DK) { d.tok++; d.id = 0; d.pre = false; } idle().el.pause(); audio.pause(); audio.removeAttribute('src'); audio.load(); $('#player').hidden = true; document.body.classList.remove('has-player', 'playing'); $('#p-queue').hidden = true; $('#p-q').setAttribute('aria-expanded', 'false'); });
   for (const ev of ['touchend', 'click', 'keydown']) addEventListener(ev, levelInit, { capture: true, passive: true });
   addEventListener('pointerdown', e => { const b = e.target.closest && e.target.closest('[data-play],[data-gp],[data-sp]'); if (b) warm([b.dataset.play ? +b.dataset.play : b.dataset.gp ? G.out[+b.dataset.gp] : curSet().items[+b.dataset.sp]]); }, { capture: true, passive: true });
-  for (const d of DK) deckEvents(d);
+  for (const d of [...MIXER, ...PLAIN]) deckEvents(d);
+  $('#p-out').hidden = !('webkitCurrentPlaybackTargetIsWireless' in HTMLMediaElement.prototype); // serve solo su Safari e sui browser dell'iPhone
+  $('#p-out').addEventListener('click', () => goDirect(LV.direct ? '' : 'hand'));
   setInterval(watch, 1000);
   $('#p-seek').addEventListener('pointerdown', () => { P.seeking = true; });
   addEventListener('pointerup', () => { P.seeking = false; });

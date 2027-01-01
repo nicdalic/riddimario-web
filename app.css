@@ -483,8 +483,10 @@ body.has-player{padding-bottom:calc(76px + env(safe-area-inset-bottom,0px))}
 .lk .ghost{font-size:15px}
 #p-store{color:inherit;font-size:12px;line-height:1.15;font-weight:700;text-decoration:none;border:1px solid currentColor;border-radius:6px;padding:7px 8px;min-height:40px;text-align:center}
 #p-store[hidden]{display:none}
-.player{grid-template-columns:auto auto auto auto minmax(0,1fr) auto auto auto}
-.player #p-store{grid-column:-4}.player #p-q{grid-column:-3}.player #p-x{grid-column:-2}
+.player{grid-template-columns:auto auto auto auto minmax(0,1fr) auto auto auto auto}
+#p-out{display:inline-flex;gap:0;flex-direction:column;align-items:center;line-height:1.15;font-size:12px;font-weight:700}#p-out[hidden]{display:none}
+.player #p-out{font-size:12px;border:1px solid currentColor;border-radius:6px;min-height:40px;padding:5px 8px}.player #p-out[aria-pressed=true]{background:var(--sun);color:var(--sunink);border-color:var(--sun)}
+.player #p-store{grid-column:-5}.player #p-out{grid-column:-4}.player #p-q{grid-column:-3}.player #p-x{grid-column:-2}
 @media(max-width:1250px){.tunes .mx{display:none}}
 @media(max-width:600px){
   .tunes .lab{display:none!important}
@@ -500,14 +502,15 @@ body.has-player{padding-bottom:calc(76px + env(safe-area-inset-bottom,0px))}
   .ttools.open .topts{display:grid;grid-template-columns:1fr 1fr;gap:2px 8px;width:100%}
   .topts select{width:100%;min-width:0;padding-left:8px;font-size:15px}
   .topts .ck{font-size:15px}
-  .player{grid-template-columns:auto auto auto minmax(0,1fr) auto auto auto}
+  .player{grid-template-columns:auto auto auto minmax(0,1fr) auto auto auto auto}
   .p-info{grid-area:1/1/2/-1;padding:0 6px}
   .player .p-info~*,.player>button{grid-row:2}
   .player .pqueue{grid-row:auto}
-  .toast{bottom:150px}
+  .toast{bottom:150px;width:max-content;max-width:calc(100vw - 24px)}
   body.has-player{padding-bottom:calc(142px + env(safe-area-inset-bottom,0px))}
-  #p-store{font-size:11px;padding:7px 5px}
+  #p-store,.player #p-out{font-size:11px;padding:7px 5px}
 }
+@media(max-width:350px){.player:has(#p-out:not([hidden])) #p-store{display:none}}
 
 /* pagina del brano */
 .tt a.tt-l,.tt-l{border-bottom:0;text-decoration:none}.tt a.tt-l:hover,.tt-l:hover{text-decoration:underline}
