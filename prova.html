@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>Prova casse · Riddimario</title>
+<style>
+body{margin:0;background:#16120e;color:#f6e3b4;font:17px/1.45 -apple-system,system-ui,sans-serif;padding:24px 18px 40px}
+main{max-width:520px;margin:auto}h1{font-size:26px;margin:0 0 8px;color:#f5b81c}
+#go{width:100%;min-height:60px;margin:18px 0;border:0;border-radius:8px;background:#f5b81c;color:#16120e;font:700 19px/1.2 -apple-system,system-ui,sans-serif}
+#go:disabled{opacity:.55}
+ol{list-style:none;margin:0;padding:0}li{border-top:1px solid #4a4034;padding:10px 0}li b{display:block}li.on b{color:#f5b81c}
+small{color:#c9b98f;overflow-wrap:anywhere}
+</style></head><body><main>
+<h1>Prova casse</h1>
+<p>Collega l'HomePod, poi tocca il tasto. Una voce conta da uno a sette, circa un minuto. Segna <b>quali numeri senti</b> e se il sei e il sette si sentono molto più piano del cinque. Alla fine fai uno screenshot della pagina.</p>
+<button id="go">Avvia la prova</button>
+<p><small id="s"></small></p>
+<ol id="l"></ol>
+</main><script>
+const T = [
+  ['1', 'Motore, AirPlay del lettore vietato', { deny: true }],
+  ['2', 'Motore, uscita su un secondo lettore', { stream: true }],
+  ['3', 'Come 1 e 2 insieme', { deny: true, stream: true }],
+  ['4', 'Motore come prima (di solito muto su HomePod)', {}],
+  ['5', 'Senza motore', { plain: true }],
+  ['6', 'Senza motore, volume abbassato dalla pagina', { plain: true, vol: 0.15 }],
+  ['7', 'Senza motore, volume abbassato nel file', { plain: true }]
+];
+const $ = s => document.querySelector(s), wait = ms => new Promise(r => setTimeout(r, ms));
+$('#l').innerHTML = T.map(t => `<li><b>${t[0]}</b>${t[1]}<br><small>in attesa</small></li>`).join('');
+const info = [];
+$('#go').onclick = async () => {
+  const go = $('#go'); go.disabled = true; go.textContent = 'Prova in corso…';
+  try { navigator.audioSession.type = 'playback'; } catch (e) {}
+  const ctx = window.C = window.C || new (window.AudioContext || window.webkitAudioContext)(); ctx.resume();
+  // tutto si prepara dentro il tocco: dopo, iPhone non lascia più partire l'audio
+  const R = T.map(([f, , o]) => {
+    const el = new Audio(), r = { f, o, el, err: '' };
+    if (o.deny) { el.setAttribute('x-webkit-airplay', 'deny'); el.setAttribute('x-webkit-wirelessvideoplaybackdisabled', ''); el.disableRemotePlayback = true; }
+    el.preload = 'auto'; el.src = `prova/${f}.m4a`;
+    el.muted = true; el.play().then(() => { if (!r.go) { el.pause(); el.currentTime = 0; } }).catch(e => { r.err = e.name; });
+    if (!o.plain) {
+      r.an = ctx.createAnalyser(); r.an.fftSize = 2048;
+      ctx.createMediaElementSource(el).connect(r.an);
+      if (o.stream) { const d = ctx.createMediaStreamDestination(); r.an.connect(d); r.out = new Audio(); r.out.srcObject = d.stream; r.out.play().catch(e => { r.err = 'uscita ' + e.name; }); }
+      else r.an.connect(ctx.destination);
+    }
+    return r;
+  });
+  await wait(1500);
+  for (const [i, r] of R.entries()) {
+    const li = $('#l').children[i], out = li.querySelector('small'); li.className = 'on';
+    r.go = true; r.el.pause(); r.el.currentTime = 0; r.el.muted = false; if (r.o.vol) r.el.volume = r.o.vol;
+    await r.el.play().catch(e => { r.err = e.name; });
+    let top = 0, wl = false, wo = false; const buf = new Float32Array(2048);
+    for (let k = 0; k < 200 && !r.el.ended; k++) {
+      if (r.an) { r.an.getFloatTimeDomainData(buf); for (const x of buf) top = Math.max(top, Math.abs(x)); }
+      wl = wl || !!r.el.webkitCurrentPlaybackTargetIsWireless; wo = wo || !!(r.out && r.out.webkitCurrentPlaybackTargetIsWireless);
+      await wait(60);
+    }
+    r.el.pause(); if (r.out) { r.out.pause(); r.out.srcObject = null; }
+    out.textContent = [`AirPlay ${wl ? 'sì' : 'no'}${r.out ? '/' + (wo ? 'sì' : 'no') : ''}`, r.an ? `suono al motore ${top.toFixed(2)}` : '', `arrivato a ${r.el.currentTime.toFixed(1)} s`, r.o.vol ? `volume ${r.el.volume.toFixed(2)}` : '', `motore ${ctx.state}`, r.err].filter(Boolean).join(' · ');
+    info.push(`${r.f}: ${wl ? 'A' : '-'}${r.out ? (wo ? 'A' : '-') : ''} ${r.an ? top.toFixed(2) : ''} ${r.el.currentTime.toFixed(1)}s ${r.err}`.trim());
+    li.className = ''; await wait(2500);
+  }
+  const a = new Audio(); a.volume = 0.3; await wait(400);
+  $('#s').textContent = info.join(' | ') + ` · motore ${ctx.state} · volume regolabile dalla pagina: ${Math.abs(a.volume - 0.3) < 0.01 ? 'sì' : 'no'} · divieto AirPlay: ${'disableRemotePlayback' in a ? 'sì' : 'no'} · frequenza ${ctx.sampleRate}`;
+  ctx.suspend(); try { navigator.audioSession.type = 'auto'; } catch (e) {}
+  go.textContent = 'Ricarica per rifare la prova'; go.onclick = () => location.reload(); go.disabled = false;
+};
+</script></body></html>
