@@ -1726,7 +1726,7 @@ function levelInit(e) { // va chiamata dentro un tocco o un clic su un comando d
   if (LV.off || !Ctx || !window.AudioWorkletNode) return;
   if (!LV.on) session('playback');
   // su iPhone ogni lettore va avviato una volta dentro un tocco, poi si può comandare da solo: un attimo di silenzio su entrambi
-  for (const d of [...MIXER, ...PLAIN]) if (!d.ok && d.el !== (P.src && audio) && [null, SILENT].includes(d.el.getAttribute('src'))) { d.el.src = SILENT; d.el.play().then(() => { d.ok = true; if (d.el.getAttribute('src') === SILENT) d.el.pause(); }).catch(() => {}); }
+  for (const d of [...MIXER, ...PLAIN]) if (!d.ok && d.el !== (P.src && audio) && [null, SILENT].includes(d.el.getAttribute('src'))) { d.el.src = SILENT; d.el.play().then(() => { d.ok = true; if (d.el.getAttribute('src') === SILENT) { d.el.pause(); hush(d); } }).catch(() => {}); }
   if (LV.back && !(e && e.target.closest('#p-out'))) { direct(''); return; } // non si è più collegati ad AirPlay
   if (LV.direct) return;
   const v = document.documentElement.dataset.v, ctx = LV.ctx = LV.ctx || new Ctx();
@@ -1738,6 +1738,7 @@ function levelInit(e) { // va chiamata dentro un tocco o un clic su un comando d
   // Un dito che scorre la pagina partendo da un tasto non vale come tocco: il motore resta fermo. Si aspetta che parta davvero, al tocco buono.
   const running = new Promise(ok => { const f = () => { if (ctx.state === 'running') { ctx.removeEventListener('statechange', f); ok(); } }; ctx.addEventListener('statechange', f); f(); });
   Promise.all([running, ctx.audioWorklet.addModule('lib/level-worklet.js' + (v ? '?v=' + v : ''))]).then(() => {
+    if (LV.ctx !== ctx) return; // nel frattempo si è passati all'uscita diretta
     for (const d of MIXER) {
       d.node = new AudioWorkletNode(ctx, 'riddimario-level', { numberOfInputs: 1, outputChannelCount: [2], channelCount: 2, channelCountMode: 'explicit' });
       d.node.port.onmessage = e => {
@@ -1754,11 +1755,10 @@ function levelInit(e) { // va chiamata dentro un tocco o un clic su un comando d
       d.src = ctx.createMediaElementSource(d.el); d.src.connect(d.node); d.node.connect(ctx.destination);
     }
     LV.on = true;
-    if (LV.direct) { ctx.suspend().catch(() => {}); return; }
     if (LV.msg) levelTell(LV.msg);
     if (audio.paused) levelTell({ hold: true });
     if (cue.want) cue(cue.want);
-  }).catch(() => { LV.busy = false; LV.off = true; });
+  }).catch(() => { if (LV.ctx !== ctx) return; LV.busy = false; LV.off = true; });
 }
 /* Interruzioni. Quando un'altra app vuole l'audio (dettatura, telefonata, Siri) il telefono ferma i lettori di sua iniziativa (vedi
    «pause» in deckEvents) o mette solo il motore in stato «interrupted»; navigator.audioSession.state oggi in Safari non c'è, ma se c'è vale. Da lì non si riparte mai
@@ -1800,6 +1800,9 @@ function carryOn() {
 function cutCheck() {
   let a = null; try { a = navigator.audioSession; } catch (e) { /* solo Safari */ }
   if (a && a.state === 'interrupted') halt();
+  /* Uscita diretta: nessun motore che lo dica, e in secondo piano Safari non ferma nemmeno i lettori. Arriva solo questo avviso, senza dettagli: se nessuno qui ha appena
+     avviato o fermato qualcosa, è un'altra app. Bisogna fermarsi subito: già il caricamento del brano dopo farebbe riprendere l'audio a Safari. */
+  else if (!LV.ctx && document.hidden && !audio.paused && !audio.ended && Date.now() - (P.act || 0) > 1000) halt();
   else if (LV.ctx && LV.ctx.state === 'interrupted') halt(); // subito, anche se il lettore risulta in moto: in secondo piano Safari lo interrompe senza mandare «pause»
 }
 /* Uscita diretta. AirPlay (HomePod, Apple TV) trasmette il suono del lettore, ma qui il suono viene catturato per uniformare il volume: alla cassa può
@@ -1834,6 +1837,22 @@ async function even(t, url) {
 // il suono corretto di un piatto: quello di prima si butta via
 function keepEven(d, u = '', raw = '') { if (d.even && d.even !== u) URL.revokeObjectURL(d.even); d.even = u; d.raw = raw; }
 const wireless = d => !!d.el.webkitCurrentPlaybackTargetIsWireless;
+/* Con l'uscita diretta il motore si chiude del tutto: anche sospeso resterebbe agganciato all'audio del telefono. Un lettore catturato non si può liberare,
+   perciò i due del motore si rifanno da capo: quando si torna indietro, il tocco sul tasto li riavvia. */
+function engineOff() {
+  const ctx = LV.ctx;
+  LV.ctx = null; LV.on = LV.busy = false;
+  for (const d of MIXER) {
+    const el = d.el.cloneNode(false);
+    el.removeAttribute('src'); el.removeAttribute('crossorigin');
+    if (d.node) d.node.port.onmessage = null;
+    d.el.replaceWith(el);
+    Object.assign(d, { el, node: null, src: null, ok: false, level: null, sec: 0, late: 0 });
+    deckEvents(d);
+  }
+  if (M.ctx === ctx) M.ctx = null;
+  if (ctx) ctx.close().catch(() => {});
+}
 async function direct(why) {
   if (!!why === !!LV.direct) return;
   unhand(); clearTimeout(cueNext.h);
@@ -1845,7 +1864,7 @@ async function direct(why) {
   DK = why ? PLAIN : MIXER; use(0); // da qui gli eventi dei lettori di prima non contano più
   const el = audio;
   for (const d of old) { d.tok++; d.id = 0; d.pre = false; d.el.pause(); d.el.removeAttribute('src'); d.el.load(); keepEven(d); }
-  if (why) { if (LV.ctx) LV.ctx.suspend().catch(() => {}); } else { levelInit(); if (was) free(); }
+  if (why) engineOff(); else { levelInit(); if (was) free(); }
   if (!src || src === SILENT) { playState(); return; }
   if (was) P.fill = my;
   if (why && P.src !== 'file' && !document.hidden) { // a schermo spento non si aspetta: un telefono senza suono addormenta la pagina
@@ -1912,7 +1931,7 @@ function handSoon() {
 function hand() {
   if (P.halt) return;
   const pos = nextUp(), t = pos < 0 ? null : D.tById.get(P.q[pos]), d = idle();
-  if (H || !t || P.fill || P.seeking || audio.paused || audio.ended || LV.ctx.state !== 'running') return;
+  if (H || !t || P.fill || P.seeking || audio.paused || audio.ended || !LV.on || LV.ctx.state !== 'running') return;
   if (d.id !== t.id || !d.node || LIB.byTune.has(t.id) || d.el.error || d.el.seeking || ahead(d.el) < 8) return; // non è pronto: si cambia come prima
   const left = dur() - audio.currentTime + (DK[cur].late || 0), now = LV.ctx.currentTime;
   if (left < MIX + 0.2) return;
@@ -1961,9 +1980,11 @@ async function cue(t) {
     if (my !== d.tok || d.el === audio) { if (u) URL.revokeObjectURL(u); return; }
     if (!u) return;
     keepEven(d, u, x[0]);
+    hush(d);
     d.id = t.id; d.from = x; d.el.removeAttribute('crossorigin'); d.el.preload = 'auto'; d.el.src = u; d.el.load();
     return;
   }
+  hush(d);
   d.id = t.id; d.from = x; d.el.crossOrigin = 'anonymous'; d.el.preload = 'auto'; d.el.src = x[0];
   if (!d.node) { d.el.load(); return; }
   d.pre = true;
@@ -2046,9 +2067,10 @@ function watch() {
   const live = (P.src === 'apple' || P.src === 'load') && !(P.bake && P.bake === P.tok) && !audio.ended && (!audio.paused || P.fill && P.fill === P.tok), sig = P.tok + ' ' + audio.currentTime + ' ' + ahead(audio);
   if (!live || sig !== P.sig || navigator.onLine === false) { P.sig = sig; P.still = Date.now(); return; }
   // Safari dice «zero dati» finché l'anteprima non è arrivata tutta: con poca rete non è una linea caduta, e ricominciare da capo la farebbe non arrivare mai
-  if (Date.now() - P.still < (audio.networkState === 2 && audio.readyState < 2 ? 15000 : 6000)) return;
+  const held = document.hidden && !P.fill && ahead(audio) > 2; // fermo con i dati già arrivati: non è la rete, è un'altra app
+  if (Date.now() - P.still < (held && audio.currentTime > 0.5 ? 1900 : audio.networkState === 2 && audio.readyState < 2 ? 15000 : 6000)) return;
   P.still = Date.now();
-  if (document.hidden && !P.fill && ahead(audio) > 2) { halt(); return; } // fermo con i dati già arrivati: non è la rete, è un'altra app
+  if (held) { halt(); return; }
   if ((P.tries || 0) < 3) rescue(); else giveUp();
 }
 // il brano non si riesce a suonare: si avvisa e si passa oltre
@@ -2392,7 +2414,9 @@ function deckEvents(d) {
   on('playing', () => { airplay(d); lockState(); cueSoon(); });
   on('waiting', () => { if (P.src === 'apple' && !P.fill && !audio.error && audio.currentTime > 0.05 && !audio.ended && !audio.seeking && !document.hidden) refill(); });
   // una pausa che nessuno qui ha chiesto viene dal telefono: un'altra app ha preso l'audio, o si sono staccate le cuffie
-  const pause = d.el.pause.bind(d.el); d.el.pause = () => { d.asked = true; pause(); };
+  const pause = d.el.pause.bind(d.el); d.el.pause = () => { d.asked = true; P.act = Date.now(); pause(); };
+  const play = d.el.play.bind(d.el); d.el.play = () => { d.el.muted = false; P.act = Date.now(); return play(); };
+  d.el.addEventListener('ended', () => { P.act = Date.now(); });
   d.el.addEventListener('play', () => { d.asked = false; });
   on('pause', () => { if (!d.asked && !audio.ended && dur() - audio.currentTime > 0.1) { halt(); return; } playState(); rest(); if (!audio.ended && !(H && dur() - audio.currentTime < 0.1)) { unhand(); levelTell({ hold: true }); } });
   on('seeking', () => { unhand(); if (audio.currentTime > 0.05 || !audio.paused) levelTell({ flush: true }); });
@@ -2426,14 +2450,24 @@ function deckEvents(d) {
     if (net && (P.tries || 0) < 3) { const my = P.tok; setTimeout(() => { if (my === P.tok && audio.error) rescue(); }, 800); } else giveUp();
   });
   // il pre-ascolto dell'altro piatto fa cambiare idea al telefono: finito quello, si ribadisce che cosa sta suonando
-  for (const ev of ['play', 'pause', 'loadedmetadata']) d.el.addEventListener(ev, () => { if (d.el !== audio && !audio.paused) lockState(); });
+  for (const ev of ['play', 'pause', 'loadedmetadata']) d.el.addEventListener(ev, () => {
+    if (d.el === audio || audio.paused || P.halt) return;
+    if (d.asked && ev === 'pause') hush(d);
+    lockState();
+  });
   d.el.addEventListener('error', () => { if (d.el !== audio && d.id) { if (navigator.onLine !== false && !(d.el.error && d.el.error.code === 2)) delete U.prev[d.id]; d.id = 0; d.pre = false; } });
   d.el.addEventListener('ended', () => { if (d.el !== audio && d.pre) rewind(d); });
 }
+/* Safari capisce da solo se si suona o no. Scrivergli playbackState = 'playing' mentre l'altro lettore si è appena fermato gli fa aprire una sessione in più che
+   niente chiude, nemmeno la pausa: il telefono crede che si suoni ancora e non cede l'audio, né il microfono, alle altre app (registri di WebKit, 2/1/2027). */
+const SAFARI = 'audioSession' in navigator;
+/* Safari dice a telefono e auto che cosa si suona guardando l'ultimo lettore toccato, anche se è quello che sta solo caricando il brano dopo: risultava «in pausa»
+   mentre si ascoltava. Un lettore muto invece non lo guarda: chi non suona resta muto, e «play» (vedi deckEvents) gli ridà la voce. */
+function hush(d) { if (SAFARI) d.el.muted = true; }
 function lockState() { // stato e posizione per la schermata di blocco
   if (!('mediaSession' in navigator)) return;
   try {
-    navigator.mediaSession.playbackState = audio.paused ? 'paused' : 'playing';
+    if (!SAFARI) navigator.mediaSession.playbackState = audio.paused ? 'paused' : 'playing';
     if (dur()) navigator.mediaSession.setPositionState({ duration: dur(), position: Math.min(audio.currentTime, dur()), playbackRate: 1 });
   } catch (e) { /* non supportato */ }
 }
