@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>Prova auto · Riddimario</title>
+<style>
+body{margin:0;background:#16120e;color:#f6e3b4;font:17px/1.45 -apple-system,system-ui,sans-serif;padding:24px 18px 48px}
+main{max-width:520px;margin:auto}h1{font-size:26px;margin:0 0 8px;color:#f5b81c}p{margin:0 0 12px}
+button{min-height:48px;border-radius:8px;border:1px solid #8a7750;background:transparent;color:inherit;font:600 16px/1.2 -apple-system,system-ui,sans-serif;padding:8px 10px}
+ol{list-style:none;margin:20px 0;padding:0}li{border-top:1px solid #4a4034;padding:14px 0}
+.go{width:100%;background:#f5b81c;border-color:#f5b81c;color:#16120e;font-size:18px}li.on .go{background:#f6e3b4}
+.a{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:8px}.a [aria-pressed=true]{background:#1d7a43;border-color:#1d7a43;color:#fff}
+#copy{width:100%;background:#f5b81c;border-color:#f5b81c;color:#16120e}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.45 ui-monospace,Menlo,monospace;color:#c9b98f}video{position:absolute;width:1px;height:1px;opacity:.01}
+</style></head><body><main>
+<h1>Prova auto</h1>
+<p><b>Solo ad auto ferma.</b> Collega CarPlay, alza il volume dell'auto e chiudi le altre schede di Riddimario.</p>
+<p>Tocca le prove una alla volta. Ogni voce dura una decina di secondi: ascoltala fino in fondo, poi segna che cosa hai sentito dall'auto.</p>
+<ol id="l"></ol>
+<button id="copy">Copia l'esito</button>
+<pre id="out"></pre>
+</main><script>
+/* Ogni prova cambia una cosa sola. kind: el = lettore semplice, eng = lettore dentro il motore audio, buf = solo motore, vid = video */
+// il motore sta in fondo: Safari tiene occupato l'audio anche dopo averlo chiuso e falserebbe le prove seguenti
+const T = [
+  { k: 'el', s: 'auto', d: 'lettore semplice, come un sito qualsiasi' },
+  { k: 'el', s: 'playback', d: 'semplice + sessione playback' },
+  { k: 'el', s: 'playback', ms: 1, d: 'come 2 + comandi schermata di blocco' },
+  { k: 'el', s: 'playback', blob: 1, four: 1, d: 'come «Cassa/Auto»: quattro lettori, suono in memoria' },
+  { k: 'vid', s: 'auto', d: 'video' },
+  { k: 'el', s: 'transient', d: 'semplice + sessione transient (altra uscita)' },
+  { k: 'eng', s: 'playback', d: 'lettore nel motore audio' },
+  { k: 'buf', s: 'playback', d: 'solo motore audio, nessun lettore' }
+];
+const SAY = ['Si sente', 'Solo un accenno', 'Niente'], $ = s => document.querySelector(s), R = T.map(() => ({ ans: '', log: [] }));
+const file = i => 'prova/' + (i + 1) + (T[i].k === 'vid' ? '.mp4' : '.m4a');
+const SILENT = (() => { const n = 800, u = v => String.fromCharCode(v & 255, v >> 8 & 255, v >> 16 & 255, v >> 24 & 255), h = v => u(v).slice(0, 2);
+  return 'data:audio/wav;base64,' + btoa('RIFF' + u(36 + n) + 'WAVEfmt ' + u(16) + h(1) + h(1) + u(8000) + u(8000) + h(1) + h(8) + 'data' + u(n) + '\x80'.repeat(n)); })();
+const session = t => { try { navigator.audioSession.type = t; } catch (e) {} };
+const data = {}; for (const i of [3, 7]) fetch(file(i)).then(r => r.arrayBuffer()).then(b => { data[i] = b; }).catch(() => {});
+let cur = null;
+function stop() {
+  const c = cur; if (!c) return; cur = null; clearInterval(c.iv); clearTimeout(c.end);
+  R[c.i].end = (c.el ? c.el.currentTime.toFixed(1) + 's' : '') + (c.ctx ? ' motore ' + c.ctx.state + (c.an ? ' suono ' + c.top.toFixed(2) : '') : '');
+  for (const e of c.all) { e.pause(); e.removeAttribute('src'); e.load(); if (e.parentNode) e.remove(); }
+  if (c.url) URL.revokeObjectURL(c.url); if (c.ctx) c.ctx.close().catch(() => {});
+  if ('mediaSession' in navigator) { navigator.mediaSession.metadata = null; for (const a of ['play', 'pause', 'nexttrack']) try { navigator.mediaSession.setActionHandler(a, null); } catch (e) {} }
+  session('auto'); $('#l').children[c.i].className = ''; $('#l').children[c.i].querySelector('.go').textContent = 'Ripeti la prova ' + (c.i + 1); show();
+}
+function start(i) {
+  stop();
+  const t = T[i], t0 = performance.now(), c = cur = { i, all: [], top: 0 }, r = R[i]; r.log = []; r.end = '';
+  const log = x => { if (r.log.length < 24) r.log.push(((performance.now() - t0) / 1000).toFixed(1) + ' ' + x); }; c.log = log;
+  session(t.s); $('#l').children[i].className = 'on'; $('#l').children[i].querySelector('.go').textContent = 'Prova ' + (i + 1) + ' in corso';
+  const make = tag => { const e = document.createElement(tag); e.preload = 'auto'; c.all.push(e); return e; };
+  if (t.k === 'eng' || t.k === 'buf') { c.ctx = new (window.AudioContext || window.webkitAudioContext)(); c.ctx.onstatechange = () => log('motore ' + c.ctx.state); c.ctx.resume().catch(() => {}); c.an = c.ctx.createAnalyser(); c.an.connect(c.ctx.destination); }
+  if (t.four) for (let k = 0; k < 3; k++) { const e = make('audio'); e.src = SILENT; e.play().then(() => { e.pause(); e.muted = true; }).catch(() => {}); }
+  if (t.k === 'buf') {
+    if (!data[i]) { log('file non pronto'); return stop(); }
+    c.ctx.decodeAudioData(data[i].slice(0)).then(b => { if (cur !== c) return; const s = c.ctx.createBufferSource(); s.buffer = b; s.connect(c.an); s.onended = () => { log('fine'); if (cur === c) stop(); }; s.start(); log('avvio'); }).catch(e => log(e.name));
+  } else {
+    const e = c.el = make(t.k === 'vid' ? 'video' : 'audio');
+    if (t.k === 'vid') { e.playsInline = true; document.body.append(e); }
+    for (const n of ['playing', 'pause', 'waiting', 'stalled', 'error']) e.addEventListener(n, () => { if (cur === c) log(n); });
+    e.addEventListener('ended', () => { log('fine'); if (cur === c) stop(); });
+    if (t.k === 'eng') c.ctx.createMediaElementSource(e).connect(c.an);
+    e.src = t.blob && data[i] ? c.url = URL.createObjectURL(new Blob([data[i]], { type: 'audio/mp4' })) : file(i);
+    e.play().catch(x => log(x.name));
+    if (t.ms && 'mediaSession' in navigator) {
+      navigator.mediaSession.metadata = new MediaMetadata({ title: 'Prova 3', artist: 'Riddimario' });
+      navigator.mediaSession.setActionHandler('play', () => { log('comando play'); e.play().catch(() => {}); });
+      navigator.mediaSession.setActionHandler('pause', () => { log('comando pausa'); e.pause(); });
+      navigator.mediaSession.setActionHandler('nexttrack', () => log('comando avanti'));
+      e.addEventListener('loadedmetadata', () => { try { navigator.mediaSession.setPositionState({ duration: e.duration, position: 0, playbackRate: 1 }); } catch (x) {} });
+    }
+  }
+  const buf = new Float32Array(2048); let w = false;
+  c.iv = setInterval(() => {
+    if (c.an) { c.an.getFloatTimeDomainData(buf); for (const x of buf) c.top = Math.max(c.top, Math.abs(x)); }
+    if (c.el && !w && c.el.webkitCurrentPlaybackTargetIsWireless) { w = true; log('senza fili'); }
+  }, 60);
+  c.end = setTimeout(() => { if (cur === c) { log('tempo scaduto'); stop(); } }, 25000);
+}
+function show() {
+  const v = (navigator.userAgent.match(/Version\/([\d.]+)/) || [])[1] || '?';
+  $('#out').textContent = `Safari ${v} ${navigator.standalone ? 'da icona' : 'scheda'} sessione ${navigator.audioSession ? 'sì' : 'no'}\n` + R.map((r, i) => `${i + 1} ${(r.ans || '–').toUpperCase()} | ${r.end || ''} | ${r.log.join(', ')}`).join('\n');
+  $('#l').querySelectorAll('.a button').forEach(b => b.setAttribute('aria-pressed', String(R[b.dataset.i].ans === b.textContent)));
+}
+$('#l').innerHTML = T.map((t, i) => `<li><button class="go" data-go="${i}">Avvia la prova ${i + 1}</button><div class="a">${SAY.map(s => `<button data-i="${i}" aria-pressed="false">${s}</button>`).join('')}</div></li>`).join('');
+$('#l').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.go) start(+b.dataset.go); else { R[b.dataset.i].ans = b.textContent; if (cur && cur.i === +b.dataset.i) stop(); } show(); });
+document.addEventListener('visibilitychange', () => { if (cur) cur.log(document.hidden ? 'pagina nascosta' : 'pagina visibile'); });
+try { navigator.mediaDevices.addEventListener('devicechange', () => { if (cur) cur.log('uscita cambiata'); }); } catch (e) {}
+try { navigator.audioSession.addEventListener('statechange', () => { if (cur) cur.log('sessione ' + (navigator.audioSession.state || 'cambiata')); }); } catch (e) {}
+$('#copy').onclick = async () => { show(); try { await navigator.clipboard.writeText($('#out').textContent); $('#copy').textContent = 'Copiato: incollalo nella chat'; } catch (e) { $('#copy').textContent = 'Copia non riuscita: fai uno screenshot'; } };
+show();
+</script></body></html>
